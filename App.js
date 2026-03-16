@@ -1,6 +1,6 @@
 // App.js (Proje Ana Dizini)
 import React, { useState, useEffect } from 'react';
-import { StatusBar } from 'react-native';
+import { StatusBar, Platform } from 'react-native'; // Platform eklendi
 import { NavigationContainer } from '@react-navigation/native';
 import { createNativeStackNavigator } from '@react-navigation/native-stack';
 import { onAuthStateChanged } from 'firebase/auth';
@@ -120,8 +120,9 @@ export default function App() {
   return null;
 }
 
+// Netlify/Web Build hatasını önlemek için Platform.OS kontrolü eklendi
 const isExpoGo = Constants.default?.executionEnvironment === 'storeClient' || Constants.default?.appOwnership === 'expo';
-if (!isExpoGo) {
+if (!isExpoGo && Platform.OS !== 'web') {
   try {
     const TrackPlayer = require('react-native-track-player').default;
     TrackPlayer.registerPlaybackService(() => require('./src/services/trackPlayerService'));
