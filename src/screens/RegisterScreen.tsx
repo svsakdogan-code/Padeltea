@@ -1,11 +1,23 @@
-// src/screens/RegisterScreen.js
+// src/screens/RegisterScreen.tsx
 import React, { useState } from 'react';
-import { View, Text, TextInput, Pressable, StyleSheet, Alert, ActivityIndicator, KeyboardAvoidingView, Platform, ScrollView } from 'react-native';
+import { 
+  View, 
+  Text, 
+  TextInput, 
+  Pressable, 
+  StyleSheet, 
+  Alert, 
+  ActivityIndicator, 
+  KeyboardAvoidingView, 
+  Platform, 
+  ScrollView 
+} from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { createUserWithEmailAndPassword, updateProfile } from 'firebase/auth';
 import { doc, setDoc, collection, query, where, getDocs } from 'firebase/firestore';
 import { auth, db } from '../services/firebase';
-import LanguageFlagPicker from '../components/LanguageFlagPicker';
+import LanguageFlagPicker, { LanguageCode } from '../components/LanguageFlagPicker';
+// @ts-ignore
 import { useTheme, useThemeSetter, themeColors } from '../context/ThemeContext';
 
 const i18n = {
@@ -14,35 +26,39 @@ const i18n = {
     email: 'Email', password: 'Password (Min 6 chars)', register: 'Register',
     haveAccount: 'Already have an account?', login: 'Login', error: 'Error',
     fillFields: 'Please fill all fields.', passLength: 'Password must be at least 6 characters.', 
-    regFailed: 'Registration Failed', usernameTaken: 'This username is already taken. Please choose another.' // YENİ ÇEVİRİ
+    regFailed: 'Registration Failed', usernameTaken: 'This username is already taken. Please choose another.' 
   },
   es: {
     title: 'Padel', subtitle: 'Crear Nueva Cuenta', username: 'Nombre (ej. PadelKing)',
     email: 'Correo electrónico', password: 'Contraseña (Mín. 6 carac.)', register: 'Registrarse',
     haveAccount: '¿Ya tienes cuenta?', login: 'Iniciar Sesión', error: 'Error',
     fillFields: 'Por favor complete todos los campos.', passLength: 'La contraseña debe tener al menos 6 caracteres.', 
-    regFailed: 'Fallo el registro', usernameTaken: 'Este nombre de usuario ya está en uso. Por favor elige otro.' // YENİ ÇEVİRİ
+    regFailed: 'Fallo el registro', usernameTaken: 'Este nombre de usuario ya está en uso. Por favor elige otro.' 
   },
   tr: {
     title: 'Padel', subtitle: 'Yeni Hesap Oluştur', username: 'Oyuncu Adı (Örn: PadelKing)',
     email: 'E-posta', password: 'Şifre (En az 6 karakter)', register: 'Kayıt Ol',
     haveAccount: 'Zaten hesabın var mı?', login: 'Giriş Yap', error: 'Hata',
     fillFields: 'Lütfen tüm alanları doldurun.', passLength: 'Şifre en az 6 karakter olmalıdır.', 
-    regFailed: 'Kayıt Başarısız', usernameTaken: 'Bu kullanıcı adı zaten alınmış. Lütfen başka bir tane seçin.' // YENİ ÇEVİRİ
+    regFailed: 'Kayıt Başarısız', usernameTaken: 'Bu kullanıcı adı zaten alınmış. Lütfen başka bir tane seçin.' 
   }
 };
 
-export default function RegisterScreen({ navigation }) {
-  const [username, setUsername] = useState('');
-  const [email, setEmail] = useState('');
-  const [password, setPassword] = useState('');
-  const [loading, setLoading] = useState(false);
-  const [language, setLanguage] = useState('tr');
+export interface RegisterScreenProps {
+  navigation: any; // React Navigation tipi gelene kadar any
+}
 
-  const t = i18n[language];
+export default function RegisterScreen({ navigation }: RegisterScreenProps) {
+  const [username, setUsername] = useState<string>('');
+  const [email, setEmail] = useState<string>('');
+  const [password, setPassword] = useState<string>('');
+  const [loading, setLoading] = useState<boolean>(false);
+  const [language, setLanguage] = useState<LanguageCode>('tr');
+
+  const t = i18n[language] || i18n.en;
   const theme = useTheme();
-  const setTheme = useThemeSetter();
-  const colors = themeColors[theme];
+  const setTheme = useThemeSetter() as any;
+  const colors = themeColors[theme] || themeColors.dark;
 
   const handleRegister = async () => {
     if (!email || !password || !username) return Alert.alert(t.error, t.fillFields);
@@ -50,24 +66,19 @@ export default function RegisterScreen({ navigation }) {
 
     setLoading(true);
     try {
-      // 1. ADIM: Kullanıcı Adı Benzersizlik Kontrolü
       const usersRef = collection(db, "users");
-      // Kullanıcının girdiği ad ile eşleşen bir kayıt var mı diye sorgula (Büyük/küçük harf duyarlıdır)
       const q = query(usersRef, where("username", "==", username.trim()));
       const querySnapshot = await getDocs(q);
 
       if (!querySnapshot.empty) {
-        // Eğer sonuç boş değilse, bu isim alınmış demektir.
         setLoading(false);
         return Alert.alert(t.error, t.usernameTaken);
       }
 
-      // 2. ADIM: Her şey yolundaysa Firebase Auth'a kaydet
       const userCredential = await createUserWithEmailAndPassword(auth, email.trim(), password);
       const user = userCredential.user;
       await updateProfile(user, { displayName: username.trim() });
       
-      // 3. ADIM: Kullanıcı profilini veritabanına yaz
       await setDoc(doc(db, "users", user.uid), {
         uid: user.uid,
         username: username.trim(),
@@ -78,7 +89,7 @@ export default function RegisterScreen({ navigation }) {
         losses: 0
       });
       // Başarılı olursa App.js bizi Ana Ekrana atacaktır.
-    } catch (error) {
+    } catch (error: any) {
       Alert.alert(t.regFailed, error.message);
     } finally {
       setLoading(false);
@@ -101,7 +112,7 @@ export default function RegisterScreen({ navigation }) {
 
       <ScrollView contentContainerStyle={styles.scrollContent} showsVerticalScrollIndicator={false} keyboardShouldPersistTaps="handled">
         <View style={styles.formContainer}>
-          <Text style={[styles.title, { color: colors.text }]}>{t.title}<Text style={[styles.titleHighlight, { color: colors.primary }]}>TEA</Text></Text>
+          <Text style={[styles.title, { color: colors.text }]}>{t.title}<Text style={styles.titleHighlight}>TEA</Text></Text>
           <Text style={[styles.subtitle, { color: colors.textMuted }]}>{t.subtitle}</Text>
 
           <TextInput
@@ -150,7 +161,7 @@ const styles = StyleSheet.create({
   themeToggle: { paddingVertical: 6, paddingHorizontal: 10, borderRadius: 8, borderWidth: 2 },
   formContainer: { width: '100%', maxWidth: 400, alignItems: 'center' },
   title: { fontSize: 42, fontWeight: '900', marginBottom: 5 },
-  titleHighlight: {},
+  titleHighlight: { color: '#00d4ff' }, // Buradaki renk primary ile eziliyor ama yedek olarak kalsın
   subtitle: { fontSize: 16, marginBottom: 40 },
   input: { width: '100%', borderWidth: 1, padding: 14, borderRadius: 12, marginBottom: 16, fontSize: 15 },
   button: { width: '100%', padding: 16, borderRadius: 12, alignItems: 'center', marginTop: 10 },

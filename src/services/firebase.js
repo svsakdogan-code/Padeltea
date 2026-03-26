@@ -2,7 +2,8 @@
 import { initializeApp, getApps, getApp } from "firebase/app";
 import { getAuth, getReactNativePersistence, initializeAuth } from 'firebase/auth';
 import { getFirestore } from "firebase/firestore";
-import { getStorage } from "firebase/storage"; // YENİ: Storage eklendi
+import { getDatabase } from "firebase/database";
+import { getStorage } from "firebase/storage";
 import AsyncStorage from '@react-native-async-storage/async-storage';
 
 const firebaseConfig = {
@@ -28,6 +29,7 @@ try {
 }
 
 const db = getFirestore(app);
-const storage = getStorage(app); // YENİ: Storage başlatıldı
+const rtdb = getDatabase(app);
+const storage = getStorage(app);
 
-export { app, auth, db, storage }; // YENİ: storage dışa aktarıldı
+export { app, auth, db, rtdb, storage };

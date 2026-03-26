@@ -1,9 +1,11 @@
+// @ts-nocheck — Kritik maç ekranı: kademeli TS sıkılaştırması öncesi bu dosyada tam tip denetimi kapalı (mantık değişmez).
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import {
   StyleSheet, Text, View, Pressable, useWindowDimensions, Animated, Modal,
   Switch, ScrollView, TextInput, KeyboardAvoidingView, Platform, Alert, Image
 } from 'react-native';
 import { StatusBar } from 'expo-status-bar';
+// @ts-ignore
 import { Ionicons } from '@expo/vector-icons';
 import * as Linking from 'expo-linking';
 import * as ScreenOrientation from 'expo-screen-orientation';
@@ -16,15 +18,55 @@ import { useKeepAwake } from 'expo-keep-awake';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import * as Clipboard from 'expo-clipboard';
+// import { VolumeManager } from 'react-native-volume-manager';
 
-import { doc, setDoc, onSnapshot, deleteDoc, getDoc, collection, addDoc, arrayUnion, arrayRemove, updateDoc } from 'firebase/firestore';
-import { auth, db } from '../services/firebase';
+import { doc, setDoc, onSnapshot, getDoc, collection, addDoc, updateDoc } from 'firebase/firestore';
+import { ref, onValue, update, set, remove } from 'firebase/database';
+import { auth, db, rtdb } from '../services/firebase';
+import { UserProfile, MatchData } from '../types';
 import { funnyPhrases } from '../utils/funnyPhrases';
-import { playAudioSequence } from '../services/audioPlayerService';
 import MatchIntro from '../components/MatchIntro';
 import UserDetailModal from '../components/UserDetailModal';
 import LanguageFlagPicker from '../components/LanguageFlagPicker';
-import { useTheme, useThemeSetter, themeColors } from '../context/ThemeContext';
+import { useTheme, themeColors, useThemeToggle } from '../context/ThemeContext';
+import { LEVEL_ASSESSMENT_I18N } from '../i18n/levelAssessment';
+import { useFocusEffect, useIsFocused } from '@react-navigation/native';
+import { mergeAllUserMatchSettings } from '../utils/matchUserSettings';
+
+function deriveMatchStatus(s) {
+  if (!s) return 'standby';
+  if (s.matchWinner) return 'completed';
+  if (s.isMatchActive) return 'active';
+  return 'standby';
+}
+
+function generateNewMatchId() {
+  return Date.now().toString() + Math.random().toString(36).substring(7);
+}
+
+function isSameStoredMatch(m, ref) {
+  if (ref.matchId && m.matchId) return m.matchId === ref.matchId;
+  return m.startTime === ref.startTime;
+}
+
+function getMatchFirestoreDocId(s) {
+  if (s && s.matchId != null && String(s.matchId).trim() !== '') return String(s.matchId).trim();
+  return String(s.startTime);
+}
+
+const PAST_MATCHES_KEY = '@padel_pastMatches';
+
+async function mergePastMatchesIntoStorage(updater) {
+  try {
+    const stored = await AsyncStorage.getItem(PAST_MATCHES_KEY);
+    const prev = stored ? JSON.parse(stored) : [];
+    const arr = Array.isArray(prev) ? prev : [];
+    const next = updater(arr).slice(0, 20);
+    await AsyncStorage.setItem(PAST_MATCHES_KEY, JSON.stringify(next));
+  } catch (e) {
+    console.log('mergePastMatchesIntoStorage', e);
+  }
+}
 
 let speechToken = 0;
 const smartSpeak = async (fullText, speechCode, langCode) => {
@@ -45,8 +87,8 @@ const smartSpeak = async (fullText, speechCode, langCode) => {
         language: speechCode,
         pitch: 1.15,
         rate: rate,
-        onDone: resolve,
-        onError: resolve
+        onDone: () => resolve(undefined),
+        onError: () => resolve(undefined)
       });
     });
 
@@ -58,20 +100,9 @@ const smartSpeak = async (fullText, speechCode, langCode) => {
   }
 };
 
-const smartAnnounce = async (audioKeys, fullText, speechCode, langCode, isFunnyMode) => {
-  // Eğlence modunda dinamik komik sözler olduğu için mecburen eski TTS (Siri) kullanılır
-  if (isFunnyMode) {
-    return smartSpeak(fullText, speechCode, langCode);
-  }
-
-  // MP3 dosyalarını uca uca çalmayı dene
-  const success = await playAudioSequence(audioKeys, langCode);
-
-  // Eğer ilgili MP3'ler projede yoksa, yedek olarak eski Siri (TTS) okusun
-  if (!success) {
-    console.log("MP3 eksik, Fallback (TTS) tetiklendi.");
-    smartSpeak(fullText, speechCode, langCode);
-  }
+const smartAnnounce = async (_audioKeys, fullText, speechCode, langCode, _isFunnyMode) => {
+  // Skor / maç seslendirmeleri yalnızca Siri (TTS); assets/Sounds MP3 zinciri kaldırıldı
+  return smartSpeak(fullText, speechCode, langCode);
 };
 
 const i18n = {
@@ -80,7 +111,7 @@ const i18n = {
     mute: 'Mute', matchWonBy: 'Match won by', blue: 'Blue', red: 'Red', game: 'Game', set: 'Set',
     all: 'All', team: 'Team', gamesNow: 'Games are now', setsNow: 'Sets are now',
     blueWins: 'BLUE WINS!', redWins: 'RED WINS!', newMatchHint: 'Menu → New Match to reset',
-    gamesLabel: 'GAMES', setsLabel: 'SETS', scoreUndone: 'Score undone. Sets', to: 'to',
+    gamesLabel: 'GAMES', setsLabel: 'SETS', activeSet: 'Active set', scoreUndone: 'Score undone. Sets', to: 'to',
     score: 'Score', matchDetails: 'Match Details', recentMatches: 'Recent Matches',
     noRecentMatches: 'No recent matches', matchStart: 'Start', duration: 'Duration',
     history: 'History', statistics: 'Statistics', back: 'Back', close: 'Close',
@@ -108,13 +139,18 @@ const i18n = {
     incompleteMatch: 'Incomplete', continueMatch: 'Continue match', deleteMatch: 'Delete match',
     copied: 'Copied', shareMatch: 'Share Match', inviteSent: 'Invite Sent', sendInvite: 'Invite', teams: 'Teams', tapForDetails: 'Tap to see details',
     remoteSettings: 'Remote Settings', remoteToggle: 'Remote Control', oneButtonRemote: 'One-Button Remote', multiButtonRemote: 'Multi-Button Remote', smartwatchRemote: 'Smart Watch', multiButtonComingSoon: 'Coming soon...', miniGame: 'Mini Game', numberOfGames: 'Number of games', pointsToWin: 'Points to win',
+    settingsModalBackDiscard: 'Back (Discard)', settingsModalSave: 'Save',
+    remoteTypeOneButton: 'One-Button Remote', remoteTypeTwoButton: 'Two-Button Remote', remoteTypeMultiButton: 'Multi-Button Remote',
+    functionPoint: 'Point', functionRedPoint: 'Red Point', functionBluePoint: 'Blue Point', functionUndo: 'Undo', functionForward: 'Forward', functionBack: 'Back',
+    undoPatternDescription: 'Undo: hold Volume Down for 2 seconds',
+    ...LEVEL_ASSESSMENT_I18N.en,
   },
   es: {
     menu: 'Menú', newMatch: 'Nuevo Partido', resume: 'Continuar Partido', funnyMode: 'Modo Divertido',
     mute: 'Silenciar', matchWonBy: 'Partido ganado por', blue: 'Azul', red: 'Rojo', game: 'Juego', set: 'Set',
     all: 'Iguales', team: 'Equipo', gamesNow: 'Juegos', setsNow: 'Sets', blueWins: '¡AZUL GANA!',
     redWins: '¡ROJO GANA!', newMatchHint: 'Menú → Nuevo Partido para reiniciar', gamesLabel: 'JUEGOS',
-    setsLabel: 'SETS', scoreUndone: 'Anulado. Sets', to: 'a', score: 'Puntuación',
+    setsLabel: 'SETS', activeSet: 'Set activo', scoreUndone: 'Anulado. Sets', to: 'a', score: 'Puntuación',
     matchDetails: 'Detalles del Partido', recentMatches: 'Partidos Recientes',
     noRecentMatches: 'No hay partidos recientes', matchStart: 'Inicio', duration: 'Duración',
     history: 'Historial', statistics: 'Estadísticas', back: 'Volver', close: 'Cerrar',
@@ -142,13 +178,17 @@ const i18n = {
     incompleteMatch: 'Incompleto', continueMatch: 'Continuar partido', deleteMatch: 'Eliminar partido',
     copied: 'Copiado', shareMatch: 'Compartir', inviteSent: 'Invitación enviada', sendInvite: 'Invitar', teams: 'Equipos', tapForDetails: 'Toca para ver detalles',
     remoteSettings: 'Ajustes de mando', remoteToggle: 'Mando a distancia', oneButtonRemote: 'Mando de un botón', multiButtonRemote: 'Mando multibotón', smartwatchRemote: 'Reloj inteligente', multiButtonComingSoon: 'Próximamente...', miniGame: 'Mini juego', numberOfGames: 'Número de juegos', pointsToWin: 'Puntos para ganar',
+    settingsModalBackDiscard: 'Atrás (Descartar)', settingsModalSave: 'Guardar',
+    remoteTypeOneButton: 'Mando de un botón', remoteTypeTwoButton: 'Mando de dos botones', remoteTypeMultiButton: 'Mando multibotón',
+    functionPoint: 'Punto', functionRedPoint: 'Punto rojo', functionBluePoint: 'Punto azul', functionUndo: 'Deshacer', functionForward: 'Adelante', functionBack: 'Atrás',
+    undoPatternDescription: 'Deshacer: mantén bajar volumen 2 segundos',
   },
   tr: {
     menu: 'Menü', newMatch: 'Yeni Maç', resume: 'Oyuna Dön', funnyMode: 'Eğlence Modu',
     mute: 'Sessiz', matchWonBy: 'Maçı kazanan', blue: 'Mavi', red: 'Kırmızı', game: 'Oyun', set: 'Set',
     all: 'Berabere', team: 'Takım', gamesNow: 'Oyunlar', setsNow: 'Setler', blueWins: 'MAVİ KAZANDI!',
     redWins: 'KIRMIZI KAZANDI!', newMatchHint: 'Sıfırlamak için Menü → Yeni Maç', gamesLabel: 'OYUN',
-    setsLabel: 'SET', scoreUndone: 'Geri alındı. Setler', to: '-', score: 'Skor',
+    setsLabel: 'SET', activeSet: 'Aktif set', scoreUndone: 'Geri alındı. Setler', to: '-', score: 'Skor',
     matchDetails: 'Maç Detayları', recentMatches: 'Son Maçlar', noRecentMatches: 'Henüz maç yok',
     matchStart: 'Başlangıç', duration: 'Süre', history: 'Geçmiş', statistics: 'İstatistikler',
     back: 'Geri', close: 'Kapat', scoreMode: 'Skor Modu', classic: 'Avantaj (Klasik)',
@@ -175,8 +215,15 @@ const i18n = {
     incompleteMatch: 'Yarım kalan', continueMatch: 'Maça devam et', deleteMatch: 'Maçı sil',
     copied: 'Kopyalandı', shareMatch: 'Maçı Paylaş', inviteSent: 'Davet Gönderildi', sendInvite: 'Davet Et', teams: 'Takımlar', tapForDetails: 'Detaylar için tıkla',
     remoteSettings: 'Kumanda Ayarları', remoteToggle: 'Uzaktan Kumanda', oneButtonRemote: 'Tek Tuşlu Kumanda', multiButtonRemote: 'Çok Tuşlu Kumanda', smartwatchRemote: 'Akıllı Saat', multiButtonComingSoon: 'Yakında...', miniGame: 'Mini Oyun', numberOfGames: 'Oyun Sayısı', pointsToWin: 'Bitiş Puanı',
+    settingsModalBackDiscard: 'Geri (Yoksay)', settingsModalSave: 'Kaydet',
+    remoteTypeOneButton: 'Tek Tuşlu Kumanda', remoteTypeTwoButton: 'Çift Tuşlu Kumanda', remoteTypeMultiButton: 'Çok Tuşlu Kumanda',
+    functionPoint: 'Puan', functionRedPoint: 'Kırmızı Puan', functionBluePoint: 'Mavi Puan', functionUndo: 'Geri Al', functionForward: 'İleri', functionBack: 'Geri',
+    undoPatternDescription: 'Geri al: Ses kıs tuşunu 2 sn basılı tut',
+    ...LEVEL_ASSESSMENT_I18N.tr,
   },
 };
+
+export { i18n as matchScreenI18n };
 
 const COUNTRIES = [
   { code: 'DE', name: { en: 'Germany', es: 'Alemania', tr: 'Almanya' }, flag: '🇩🇪' },
@@ -240,6 +287,22 @@ const COUNTRIES = [
   { code: 'OTHER', name: { en: 'Other', es: 'Otro', tr: 'Diğer' }, flag: '🏳️' }
 ];
 
+const EXPO_EXECUTION_ENV = Constants.executionEnvironment ?? Constants.default?.executionEnvironment;
+const IS_EXPO_GO = EXPO_EXECUTION_ENV === 'storeClient';
+
+let VolumeManager: any = null;
+if (!IS_EXPO_GO) {
+  try {
+    VolumeManager = require('react-native-volume-manager').VolumeManager;
+  } catch (e) {
+    console.log('VolumeManager yüklenemedi:', e);
+  }
+}
+
+const REMOTE_ONE_BTN_IMG = require('../../assets/1button.png');
+const REMOTE_TWO_BTN_IMG = require('../../assets/2buttons.png');
+const REMOTE_MULTI_BTN_IMG = require('../../assets/mButton.png');
+
 const POINTS = ['0', '15', '30', '40', 'AD', 'DC'];
 const SCORE_MODES = { CLASSIC: 'classic', STAR_POINT: 'star', GOLDEN_POINT: 'golden' };
 const DEFAULT_PLAYER_NAMES = { blue1: '', blue2: '', red1: '', red2: '' }; 
@@ -261,7 +324,17 @@ const DUMMY_AVATAR = "https://cdn-icons-png.flaticon.com/512/4128/4128176.png";
 // ============================================================================
 // DÜZENLENMİŞ: KOMPAKT BÜYÜTEÇLİ OYUNCU SEÇİCİ (WHEEL PICKER)
 // ============================================================================
-const WheelPicker = ({ data, onSelect, onDelete, noDataText }) => {
+const WheelPicker = ({
+  data,
+  onSelect,
+  onDelete,
+  noDataText,
+}: {
+  data: any[];
+  onSelect: (name: string) => void;
+  onDelete: (name: string) => void;
+  noDataText: string;
+}) => {
   const ITEM_HEIGHT = 42; 
   const scrollY = useRef(new Animated.Value(0)).current;
 
@@ -572,6 +645,10 @@ function announceScore(state, eventType, teamName, isMuted, extra = null, isFunn
       }
     }
 
+    // Türkçe'de "30." yazımının "otuzuncu" okunmasını engellemek için noktaları virgüle çevir
+    if (language === 'tr') {
+      fullText = fullText.replace(/(\d+)\./g, '$1,');
+    }
     // Eski smartSpeak yerine yeni köprü fonksiyonumuzu çağırıyoruz
     smartAnnounce(audioKeys, fullText, t.speechCode, language, isFunnyMode);
 
@@ -590,7 +667,11 @@ function announceUndo(state, isMuted, language = 'en', getTeamLabel = null) {
   const redPoint = POINTS[state.rightPointsIndex];
   const text = `${t.scoreUndone} ${state.leftSets} ${t.to} ${state.rightSets}. ${t.gamesNow} ${state.leftGames} ${t.to} ${state.rightGames}. ${t.score}: ${blueLabel} ${bluePoint}. ${redLabel} ${redPoint}.`;
   const audioKeys = ['undo'];
-  smartAnnounce(audioKeys, text, t.speechCode, language, false);
+  let finalText = text;
+  if (language === 'tr') {
+    finalText = finalText.replace(/(\d+)\./g, '$1,');
+  }
+  smartAnnounce(audioKeys, finalText, t.speechCode, language, false);
 }
 
 function createSnapshot(state) {
@@ -618,8 +699,20 @@ function getInitialState() {
     history: [], startTime: now, setStartTimes: [now], pointLog: [], 
     swapSideGames: DEFAULT_SWAP_SIDE_GAMES, gamesToWinSet: DEFAULT_GAMES_TO_WIN_SET,
     isMiniGameActive: false, miniGameCount: 2, miniGamePointsToWin: 7,
-    lastAnnouncement: null, participantUids: []
+    lastAnnouncement: null, participantUids: [],
+    matchId: '', lastUpdatedAt: now, status: 'standby',
   };
+}
+
+type MatchGameState = ReturnType<typeof getInitialState>;
+type SetupPlayerNames = typeof DEFAULT_PLAYER_NAMES;
+
+function isMatchStatePristineForUserDefaults(s) {
+  if (!s) return false;
+  if (s.matchWinner) return false;
+  if (s.pointLog && s.pointLog.length > 0) return false;
+  if (s.leftGames > 0 || s.rightGames > 0 || s.leftSets > 0 || s.rightSets > 0) return false;
+  return true;
 }
 
 function handleScore(state, side) {
@@ -635,12 +728,17 @@ function handleScore(state, side) {
   let swapAnnouncement = null;
 
   const newStateFunc = (overrides) => {
-    return { 
-      ...state, 
-      history: [...state.history, snapshot], 
+    const base = {
+      ...state,
+      history: [...state.history, snapshot],
       pointLog: [...state.pointLog, { ...snapshot, timestamp: now, side }],
       servingTeam: nextServingTeam, serveCourtPosition: nextServePos, isCourtSwapped: nextIsSwapped,
-      ...overrides 
+      ...overrides,
+    };
+    return {
+      ...base,
+      lastUpdatedAt: Date.now(),
+      status: deriveMatchStatus(base),
     };
   };
 
@@ -904,11 +1002,16 @@ function undo(state) {
   const undoingSet = state.leftSets !== prev.leftSets || state.rightSets !== prev.rightSets;
   const newSetStartTimes = undoingSet ? state.setStartTimes.slice(0, -1) : state.setStartTimes;
 
-  return {
+  const next = {
     ...state, ...prev, matchWinner: null, history: state.history.slice(0, -1), pointLog: newPointLog,
     setStartTimes: newSetStartTimes, isTieBreak: prev.isTieBreak || false, deuceCount: prev.deuceCount || 0,
     servingTeam: prev.servingTeam || 'blue', serveCourtPosition: prev.serveCourtPosition || 'right', isCourtSwapped: prev.isCourtSwapped || false,
     totalGamesPlayed: prev.totalGamesPlayed || 0,
+  };
+  return {
+    ...next,
+    lastUpdatedAt: Date.now(),
+    status: deriveMatchStatus(next),
   };
 }
 
@@ -1068,84 +1171,116 @@ function renderSetScores(m) {
 // ANA BİLEŞEN (APP) BAŞLANGICI
 // ----------------------------------------------------------------------
 
-export default function MatchScreen({ route, navigation }) {
-  useKeepAwake(); 
+export default function MatchScreen({ navigation, route }: { navigation: any; route: any }) {
+  useKeepAwake();
+  const isFocused = useIsFocused();
 
-  const { mode = 'offline', roomId = null } = route?.params || {};
+  const { mode = 'offline', roomId = null } = (route?.params || {}) as {
+    mode?: string;
+    roomId?: string | null;
+    matchData?: MatchData & Record<string, any>;
+  };
 
   // --- 1. TÜM STATELER (Değişkenler) ---
-  const [state, setState] = useState(getInitialState);
-  const [setupPlayers, setSetupPlayers] = useState(DEFAULT_PLAYER_NAMES);
-  const [setupServingTeam, setSetupServingTeam] = useState('blue');
-  const [menuVisible, setMenuVisible] = useState(mode !== 'viewer'); 
-  const [modalTab, setModalTab] = useState('menu');
-  const [pastMatches, setPastMatches] = useState([]);
-  const [selectedMatch, setSelectedMatch] = useState(null); 
-  const [expandedSets, setExpandedSets] = useState({}); 
-  const [isMuted, setIsMuted] = useState(false);
-  const [isFunnyMode, setIsFunnyMode] = useState(false);
-  const [language, setLanguage] = useState('en'); 
-  const [isRemoteEnabled, setIsRemoteEnabled] = useState(true);
-  const [remoteControllerType, setRemoteControllerType] = useState('multiButton');
-  const [remoteMode, setRemoteMode] = useState('A');
-  const [customTeamNameBlue, setCustomTeamNameBlue] = useState('');
-  const [customTeamNameRed, setCustomTeamNameRed] = useState('');
-  const [scoreboardBackgroundColor, setScoreboardBackgroundColor] = useState(DEFAULT_SCOREBOARD_BG);
-  const [swapSideGames, setSwapSideGames] = useState(DEFAULT_SWAP_SIDE_GAMES);
-  const [gamesToWinSet, setGamesToWinSet] = useState(DEFAULT_GAMES_TO_WIN_SET);
-  const [isMiniGameActive, setIsMiniGameActive] = useState(false);
-  const [miniGameCount, setMiniGameCount] = useState(2);
-  const [miniGamePointsToWin, setMiniGamePointsToWin] = useState(7);
+  const [state, setState] = useState<MatchGameState>(getInitialState);
+  const [setupPlayers, setSetupPlayers] = useState<SetupPlayerNames>(DEFAULT_PLAYER_NAMES);
+  const [setupServingTeam, setSetupServingTeam] = useState<'blue' | 'red'>('blue');
+  const [menuVisible, setMenuVisible] = useState<boolean>(mode !== 'viewer'); 
+  const [modalTab, setModalTab] = useState<string>('menu');
+  const [expandedSets, setExpandedSets] = useState<Record<string, boolean>>({}); 
+  const [isMuted, setIsMuted] = useState<boolean>(false);
+  const [isFunnyMode, setIsFunnyMode] = useState<boolean>(false);
+  const [language, setLanguage] = useState<string>('en'); 
+  const [isRemoteEnabled, setIsRemoteEnabled] = useState<boolean>(true);
+  const [remoteControllerType, setRemoteControllerType] = useState<string>('multiButton');
+  const [tempIsRemoteEnabled, setTempIsRemoteEnabled] = useState<boolean>(true);
+  const [tempRemoteControllerType, setTempRemoteControllerType] = useState<string>('multiButton');
+  const [customTeamNameBlue, setCustomTeamNameBlue] = useState<string>('');
+  const [customTeamNameRed, setCustomTeamNameRed] = useState<string>('');
+  const [scoreboardBackgroundColor, setScoreboardBackgroundColor] = useState<string>(DEFAULT_SCOREBOARD_BG);
+  const [swapSideGames, setSwapSideGames] = useState<number[]>(DEFAULT_SWAP_SIDE_GAMES);
+  const [gamesToWinSet, setGamesToWinSet] = useState<number>(DEFAULT_GAMES_TO_WIN_SET);
+  const [isMiniGameActive, setIsMiniGameActive] = useState<boolean>(false);
+  const [miniGameCount, setMiniGameCount] = useState<number>(2);
+  const [miniGamePointsToWin, setMiniGamePointsToWin] = useState<number>(7);
 
 // OYUNCU HAVUZU (PLAYER POOL VE ARKADAŞLAR)
-const [savedPlayersList, setSavedPlayersList] = useState([]);
-const [friendsList, setFriendsList] = useState([]); // YENİ: Firebase'den gelecek arkadaş isimleri
-const [pickingPlayerFor, setPickingPlayerFor] = useState(null); 
-const [newPlayerInput, setNewPlayerInput] = useState('');
-const [sentInvites, setSentInvites] = useState([]);
-const [shareMatchDetailUser, setShareMatchDetailUser] = useState(null);
-const [activeViewers, setActiveViewers] = useState([]);
-const [myUsername, setMyUsername] = useState(auth.currentUser?.displayName || '');
-const [myProfile, setMyProfile] = useState({ age: '', country: 'TR', aiAvatarUrl: null });
+const [savedPlayersList, setSavedPlayersList] = useState<any[]>([]);
+const [friendsList, setFriendsList] = useState<any[]>([]); // YENİ: Firebase'den gelecek arkadaş isimleri
+const [pickingPlayerFor, setPickingPlayerFor] = useState<string | null>(null); 
+const [newPlayerInput, setNewPlayerInput] = useState<string>('');
+const [sentInvites, setSentInvites] = useState<any[]>([]);
+const [shareMatchDetailUser, setShareMatchDetailUser] = useState<any>(null);
+const [activeViewers, setActiveViewers] = useState<any[]>([]);
+const [myUsername, setMyUsername] = useState<string>(auth.currentUser?.displayName || '');
+const [myProfile, setMyProfile] = useState<
+  Partial<UserProfile> & { age?: string; settings?: any; avatarUrl?: string; gender?: string; aiAvatarUrl?: string | null }
+>({ age: '', country: 'TR', aiAvatarUrl: null, padelLevel: undefined, settings: null });
 // YENİ: TV Intro Ekranı Stateleri
-const [showIntro, setShowIntro] = useState(false);
-const [detailsExpanded, setDetailsExpanded] = useState(false); // YENİ: Banner'a tıklayınca detayları açma
+const [showIntro, setShowIntro] = useState<boolean>(false);
+const [setInfoModal, setSetInfoModal] = useState<{ visible: boolean; title: string; leftGames: string | number; rightGames: string | number } | null>(null);
+const [detailsExpanded, setDetailsExpanded] = useState<boolean>(false); // YENİ: Banner'a tıklayınca detayları açma
 
 // Menü değiştiğinde detayları geri kapat
 useEffect(() => {
   if (modalTab !== 'matchDetails') setDetailsExpanded(false);
 }, [modalTab]);
+
+  useEffect(() => {
+    Audio.setAudioModeAsync({
+      playsInSilentModeIOS: true,
+      staysActiveInBackground: true,
+      shouldDuck: true,
+      playThroughEarpieceAndroid: false,
+    }).catch(() => {});
+  }, []);
+
   // --- 2. TÜM REFERANSLAR (Refs) ---
-  const hasAnnouncedMatch = useRef(false);
-  const soundRef = useRef(null);
-  const tensionSoundRef = useRef(null);
-  const tensionSoundLimitTimerRef = useRef(null);
+  const hasAnnouncedMatch = useRef<boolean>(false);
+  const soundRef = useRef<Audio.Sound | null>(null);
+  const tensionSoundRef = useRef<Audio.Sound | null>(null);
+  const tensionSoundLimitTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const blueBlinkAnim = useRef(new Animated.Value(1)).current;
   const redBlinkAnim = useRef(new Animated.Value(1)).current;
 
-  const lastVolume = useRef(0.7);
-  const ignoreNextVolumeChange = useRef(true);
-  const safetyResetTimeout = useRef(null);
-  const lastClickTime = useRef(0);
-  const clickCount = useRef(0);
-  const clickTimeout = useRef(null);
-  const buttonCooldown = useRef(false);
-  const personalizationSnapshotRef = useRef(null);
-  const touchStartData = useRef({ x: 0, y: 0, time: 0 });
-  const hiddenInputRef = useRef(null);
-  const silentSoundRef = useRef(null);
-  const lastHardwareKeyTime = useRef(0);
-  const lastAnnouncedTimestamp = useRef(0);
-  const setupFromOngoingMatchRef = useRef(false);
-  const stateRef = useRef(state);
+  const lastVolume = useRef<number>(0.7);
+  const ignoreNextVolumeChange = useRef<boolean>(true);
+  const personalizationSnapshotRef = useRef<any>(null);
+  const touchStartData = useRef<{ x: number; y: number; time: number }>({ x: 0, y: 0, time: 0 });
+  const hiddenInputRef = useRef<TextInput | null>(null);
+  const silentSoundRef = useRef<Audio.Sound | null>(null);
+  const lastHardwareKeyTime = useRef<number>(0);
+  const volDownStartTime = useRef<number>(0);
+  const lastVolActionTime = useRef<number>(0);
+  const oneBtnState = useRef<{ startTime: number; lastEventTime: number; actionTriggered: string }>({ startTime: 0, lastEventTime: 0, actionTriggered: 'none' });
+  const oneBtnReleaseTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const lastAnnouncedTimestamp = useRef<number>(0);
+  const setupFromOngoingMatchRef = useRef<boolean>(false);
+  const stateRef = useRef<MatchGameState>(state);
   stateRef.current = state;
   const recAnim = useRef(new Animated.Value(1)).current;
+
+  useEffect(() => {
+    if (roomId == null || String(roomId).trim() === '') return;
+    setState((prev) => {
+      if (prev.matchId) return prev;
+      return { ...prev, matchId: String(roomId).trim() };
+    });
+  }, [roomId]);
 
   // --- 3. YARDIMCI SABİTLER ---
   const t = i18n[language] || i18n.en;
   const theme = useTheme();
-  const setTheme = useThemeSetter();
+  const toggleTheme = useThemeToggle();
   const menuColors = themeColors[theme];
+
+  /** Açık tema + varsayılan siyah skor tahtası: skor alanı lobideki gibi açık arka plana döner */
+  const matchRootBackgroundColor = React.useMemo(() => {
+    if (theme !== 'light') return scoreboardBackgroundColor;
+    const c = (scoreboardBackgroundColor || '').toLowerCase();
+    if (c === '#000000' || c === '#000' || c === '#0a0a0a') return menuColors.bg;
+    return scoreboardBackgroundColor;
+  }, [theme, scoreboardBackgroundColor, menuColors.bg]);
   const { height, width } = useWindowDimensions();
   const isPortrait = height > width;
   const scoreFontSize = height * 0.6;
@@ -1157,8 +1292,60 @@ useEffect(() => {
 
   const matchDetailsData = React.useMemo(() => {
     if (modalTab !== 'matchDetails') return [];
-    return groupMatchLog((selectedMatch || state).pointLog, (selectedMatch || state));
-  }, [modalTab, selectedMatch, state.pointLog]);
+    return groupMatchLog(state.pointLog || [], state);
+  }, [modalTab, state]);
+
+  const completedSetsSummary = React.useMemo(() => {
+    const sets: { setIndex: number; leftGames: number; rightGames: number }[] = [];
+    const pl = state.pointLog;
+    if (!pl || pl.length === 0) return sets;
+    pl.forEach((entry, idx) => {
+      const nextEntry = pl[idx + 1] || state;
+      if (nextEntry.leftSets !== entry.leftSets || nextEntry.rightSets !== entry.rightSets) {
+        sets.push({
+          setIndex: sets.length + 1,
+          leftGames: entry.leftGames + (entry.side === 'blue' ? 1 : 0),
+          rightGames: entry.rightGames + (entry.side === 'red' ? 1 : 0),
+        });
+      }
+    });
+    return sets;
+  }, [state.pointLog, state.leftSets, state.rightSets, state.leftGames, state.rightGames]);
+
+  const lastAppliedMatchStartRef = useRef<number | null>(null);
+  const matchHydratedFromRouteRef = useRef<boolean>(false);
+  const matchUserDefaultsRef = useRef<any>(mergeAllUserMatchSettings(null));
+  useFocusEffect(
+    useCallback(() => {
+      return () => {
+        lastAppliedMatchStartRef.current = null;
+        matchHydratedFromRouteRef.current = false;
+      };
+    }, [])
+  );
+  useEffect(() => {
+    const md = route?.params?.matchData;
+    if (!md || md.startTime == null) return;
+    if (lastAppliedMatchStartRef.current === md.startTime) return;
+    lastAppliedMatchStartRef.current = md.startTime;
+    matchHydratedFromRouteRef.current = true;
+    const rid = route?.params?.roomId;
+    const resolvedId =
+      (md.matchId != null && String(md.matchId).trim() !== '' && String(md.matchId).trim()) ||
+      (md.id != null && String(md.id).trim() !== '' && String(md.id).trim()) ||
+      (rid != null && String(rid).trim() !== '' && String(rid).trim()) ||
+      String(md.startTime);
+    setState({
+      ...md,
+      isMatchActive: true,
+      matchSetupComplete: true,
+      matchId: resolvedId,
+      lastUpdatedAt: md.lastUpdatedAt ?? Date.now(),
+      status: deriveMatchStatus({ ...md, isMatchActive: true, matchSetupComplete: true, matchId: resolvedId }),
+    });
+    setMenuVisible(false);
+    navigation.setParams({ matchData: undefined });
+  }, [route?.params?.matchData, route?.params?.roomId, navigation]);
 
   const getCurrentServerName = () => {
     const { startingServingTeam, players, totalGamesPlayed } = state;
@@ -1171,7 +1358,9 @@ useEffect(() => {
   
   const getDisplayTeamName = useCallback((side) => (side === 'blue' ? (customTeamNameBlue.trim() || t.blue) : (customTeamNameRed.trim() || t.red)), [customTeamNameBlue, customTeamNameRed, t]);
   const isLightScoreboardBg = scoreboardBackgroundColor === '#ffffff';
-  const scoreForegroundColor = isLightScoreboardBg ? '#000000' : undefined;
+  const isLightMatchChrome =
+    isLightScoreboardBg || (theme === 'light' && matchRootBackgroundColor === menuColors.bg);
+  const scoreForegroundColor = isLightMatchChrome ? '#000000' : undefined;
   
   const getServerIndicatorPosition = () => {
     const { servingTeam, serveCourtPosition, isCourtSwapped } = state;
@@ -1219,6 +1408,14 @@ useEffect(() => {
 
   // --- 4. TIKLAMA VE İŞLEM FONKSİYONLARI ---
   const handleLeftPress = useCallback(() => {
+    if (
+      !isFocused ||
+      menuVisible ||
+      showIntro ||
+      (!state.matchSetupComplete && mode !== 'viewer') ||
+      !!shareMatchDetailUser ||
+      !!(setInfoModal && setInfoModal.visible)
+    ) return;
     if (mode === 'viewer') return;
     if (!state.isMatchActive) return;
     stopTensionSound();
@@ -1246,9 +1443,9 @@ useEffect(() => {
       }
       return newState;
     });
-  }, [state.isMatchActive, isMuted, isFunnyMode, language, getDisplayTeamName, stopTensionSound, playTensionSound, mode]);
+  }, [isFocused, menuVisible, showIntro, state.matchSetupComplete, state.isMatchActive, shareMatchDetailUser, setInfoModal, isMuted, isFunnyMode, language, getDisplayTeamName, stopTensionSound, playTensionSound, mode]);
 
-  const handleLeftLongPress = useCallback(() => {
+  const handleUndo = useCallback(() => {
     if (mode === 'viewer') return;
     if (!state.isMatchActive) return;
     stopTensionSound();
@@ -1257,13 +1454,39 @@ useEffect(() => {
       Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Heavy);
       const nextState = undo(prevState);
       announceUndo(nextState, isMuted, language, getDisplayTeamName);
-      
       nextState.lastAnnouncement = { eventType: 'undo', timestamp: Date.now() };
       return nextState;
     });
   }, [state.isMatchActive, isMuted, language, getDisplayTeamName, stopTensionSound, mode]);
 
+  const handleTwoButtonPatternUndo = useCallback(() => {
+    if (mode === 'viewer') return;
+    if (!state.isMatchActive) return;
+    stopTensionSound();
+    setState((prevState) => {
+      if (prevState.history.length === 0) return prevState;
+      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Heavy);
+      let next = prevState;
+      if (next.history.length >= 1) next = undo(next);
+      if (next.history.length >= 1) next = undo(next);
+      announceUndo(next, isMuted, language, getDisplayTeamName);
+      return { ...next, lastAnnouncement: { eventType: 'undo', timestamp: Date.now() } };
+    });
+  }, [state.isMatchActive, isMuted, language, getDisplayTeamName, stopTensionSound, mode]);
+
+  const handleLeftLongPress = useCallback(() => {
+    handleUndo();
+  }, [handleUndo]);
+
   const handleRightPress = useCallback(() => {
+    if (
+      !isFocused ||
+      menuVisible ||
+      showIntro ||
+      (!state.matchSetupComplete && mode !== 'viewer') ||
+      !!shareMatchDetailUser ||
+      !!(setInfoModal && setInfoModal.visible)
+    ) return;
     if (mode === 'viewer') return;
     if (!state.isMatchActive) return;
     stopTensionSound();
@@ -1289,22 +1512,23 @@ useEffect(() => {
       }
       return newState;
     });
-  }, [state.isMatchActive, isMuted, isFunnyMode, language, getDisplayTeamName, stopTensionSound, playTensionSound, mode]);
+  }, [isFocused, menuVisible, showIntro, state.matchSetupComplete, state.isMatchActive, shareMatchDetailUser, setInfoModal, isMuted, isFunnyMode, language, getDisplayTeamName, stopTensionSound, playTensionSound, mode]);
 
   const handleRightLongPress = useCallback(() => {
-    if (mode === 'viewer') return;
-    if (!state.isMatchActive) return;
-    stopTensionSound();
-    setState((prevState) => {
-      if (prevState.history.length === 0) return prevState;
-      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Heavy);
-      const nextState = undo(prevState);
-      announceUndo(nextState, isMuted, language, getDisplayTeamName);
-      
-      nextState.lastAnnouncement = { eventType: 'undo', timestamp: Date.now() };
-      return nextState;
-    });
-  }, [state.isMatchActive, isMuted, language, getDisplayTeamName, stopTensionSound, mode]);
+    handleUndo();
+  }, [handleUndo]);
+
+  const handleDiscardRemoteSettings = useCallback(() => {
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+    setModalTab('menu');
+  }, []);
+
+  const handleSaveRemoteSettings = useCallback(() => {
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+    setIsRemoteEnabled(tempIsRemoteEnabled);
+    setRemoteControllerType(tempRemoteControllerType);
+    setModalTab('menu');
+  }, [tempIsRemoteEnabled, tempRemoteControllerType]);
 
   const handleSmartTouchStart = useCallback((e) => {
     touchStartData.current = { x: e.nativeEvent.pageX, y: e.nativeEvent.pageY, time: Date.now() };
@@ -1312,8 +1536,18 @@ useEffect(() => {
 
   const handleSmartTouchEnd = useCallback((e) => {
     if (mode === 'viewer') return;
+    if (
+      !isFocused ||
+      menuVisible ||
+      showIntro ||
+      (!state.matchSetupComplete && mode !== 'viewer') ||
+      !!shareMatchDetailUser ||
+      !!(setInfoModal && setInfoModal.visible)
+    ) return;
     const endX = e.nativeEvent.pageX;
     const endY = e.nativeEvent.pageY;
+    // Sağ üst köşedeki Mute ve Ayarlar butonlarına basıldığında skor tetiklenmesini engelle
+    if (endY < 100 && endX > width - 120) return;
     const { x: startX, y: startY, time: startTime } = touchStartData.current;
 
     const dx = endX - startX;
@@ -1321,98 +1555,70 @@ useEffect(() => {
     const dt = Date.now() - startTime;
     const isSwapped = stateRef.current.isCourtSwapped;
 
-    // 1. KAYDIRMA (SWIPE) ALGILAMASI (Kumanda yön tuşları)
-    if (Math.abs(dx) > 30 || Math.abs(dy) > 30) {
-      if (!isRemoteEnabled || remoteControllerType !== 'multiButton') {
-        return;
-      }
+    // TIKTOK KUMANDASI (Sanal Kaydırma / Swipe) ALGILAMASI
+    if (Math.abs(dx) > 20 || Math.abs(dy) > 20) {
+      if (!isRemoteEnabled || remoteControllerType !== 'multiButton') return;
 
       if (Math.abs(dx) > Math.abs(dy)) {
-        if (dx > 0) {
-          handleRightPress();
-        } else {
-          handleLeftPress();
-        }
-      } else {
-        if (dy > 30) {
+        if (dx > 20) {
+          // SOLA OK (dx: 271) -> MAVİ TAKIMA SAYI
+          handleLeftPress(); 
+        } else if (dx < -20) {
+          // SAĞA OK (dx: -316) -> GERİ AL (UNDO)
           handleLeftLongPress();
         }
+      } else {
+        if (dy > 20) {
+          // YUKARI OK (dy: 632) -> KIRMIZI TAKIMA SAYI
+          handleRightPress();
+        } 
       }
       return;
     }
 
-    // 2. BLUETOOTH "PLAY" TUŞU ENGELLEYİCİ
-    if (dt < 50 && Math.abs(dx) < 5 && Math.abs(dy) < 5) {
-      return;
+    // NORMAL TELEFON DOKUNUŞU VE UZUN BASMA
+    if (dt < 50 && Math.abs(dx) < 5 && Math.abs(dy) < 5) return;
+
+    const isLeftPhysicalSide = endX < width / 2;
+    const isLongPress = dt > 400;
+
+    if (isLeftPhysicalSide) {
+      if (isLongPress) isSwapped ? handleRightLongPress() : handleLeftLongPress();
+      else isSwapped ? handleRightPress() : handleLeftPress();
+    } else {
+      if (isLongPress) isSwapped ? handleLeftLongPress() : handleRightLongPress();
+      else isSwapped ? handleLeftPress() : handleRightPress();
     }
-
-// 3. NORMAL TELEFON DOKUNUŞU VE UZUN BASMA (GERİ AL) ALGILAMASI
-const isLeftPhysicalSide = endX < width / 2;
-const isLongPress = dt > 400; // 400 milisaniyeden uzun basıldıysa "Geri Al" say
-
-if (isLeftPhysicalSide) {
-  if (isLongPress) {
-    isSwapped ? handleRightLongPress() : handleLeftLongPress();
-  } else {
-    isSwapped ? handleRightPress() : handleLeftPress();
-  }
-} else {
-  if (isLongPress) {
-    isSwapped ? handleLeftLongPress() : handleRightLongPress();
-  } else {
-    isSwapped ? handleLeftPress() : handleRightPress();
-  }
-}
-}, [mode, width, handleLeftPress, handleRightPress, handleLeftLongPress, isRemoteEnabled, remoteControllerType]);
-
-  const handleRemoteClick = useCallback(() => {
-    if (mode === 'viewer') return;
-    if (!isRemoteEnabled || remoteControllerType !== 'oneButton') return;
-    const now = Date.now();
-    if (now - lastClickTime.current < 150) return;
-    lastClickTime.current = now;
-    clickCount.current += 1;
-
-    if (!clickTimeout.current) {
-      clickTimeout.current = setTimeout(() => {
-        const count = clickCount.current;
-        clickCount.current = 0; 
-        clickTimeout.current = null; 
-
-        if (count > 0) {
-          buttonCooldown.current = true;
-          setTimeout(() => { buttonCooldown.current = false; }, 2500); 
-        }
-
-        if (remoteMode === 'A') {
-          if (count === 1) handleRightPress();
-          else if (count === 2) handleLeftPress();
-          else if (count >= 3) handleLeftLongPress();
-        } else {
-          if (count === 1) handleRightPress();
-          else if (count === 2) handleLeftLongPress();
-          else if (count >= 3) handleLeftPress();
-        }
-      }, 500); 
-    }
-  }, [handleLeftPress, handleRightPress, handleLeftLongPress, remoteMode, mode, isRemoteEnabled, remoteControllerType]);
+  }, [mode, width, isFocused, menuVisible, showIntro, state.matchSetupComplete, shareMatchDetailUser, setInfoModal, handleLeftPress, handleRightPress, handleLeftLongPress, isRemoteEnabled, remoteControllerType]);
 
   const handleHardwareKeyPress = useCallback((e) => {
-    const isMediaKeyMode = remoteControllerType === 'multiButton' || remoteControllerType === 'smartwatch';
+    if (
+      !isFocused ||
+      menuVisible ||
+      showIntro ||
+      (!state.matchSetupComplete && mode !== 'viewer') ||
+      !!shareMatchDetailUser ||
+      !!(setInfoModal && setInfoModal.visible)
+    ) return;
+    const isMediaKeyMode = remoteControllerType === 'multiButton';
     if (!isRemoteEnabled || !isMediaKeyMode) return;
     const now = Date.now();
     if (now - lastHardwareKeyTime.current < 200) return;
     lastHardwareKeyTime.current = now;
     const key = e.nativeEvent?.key;
-    // Akıllı saat medya kontrolleri: ⏮ Geri = Mavi (Sol), ⏭ İleri = Kırmızı (Sağ), ⏯ Play/Pause = Geri Al
-    if (key === 'MediaPreviousTrack' || key === 'ArrowLeft') {
-      handleLeftPress();
-    } else if (key === 'MediaNextTrack' || key === 'ArrowRight') {
-      handleRightPress();
-    } else if (key === 'MediaPlayPause' || key === 'ArrowDown' || key === ' ' || key === 'Enter') {
-      handleLeftLongPress();
-    }
-  }, [isRemoteEnabled, remoteControllerType, handleLeftPress, handleRightPress, handleLeftLongPress]);
+    // Ekrana klavye/tuş verisini yazdır:
+    setDebugText(`KLAVYE TUŞU -> ${key}`);
+
+    // Basit ve kesin eşleştirme
+// Basit ve kesin eşleştirme
+if (key === 'ArrowUp' || key === 'MediaNextTrack' || key === 'PageUp') {
+  handleRightPress(); // Yukarı -> Kırmızı
+} else if (key === 'ArrowLeft' || key === 'MediaPreviousTrack' || key === 'PageDown') {
+  handleLeftPress(); // Sola -> Mavi
+} else if (key === 'ArrowRight' || key === 'MediaPlayPause' || key === ' ' || key === 'Enter') {
+  handleLeftLongPress(); // Sağa -> Geri Al
+}
+  }, [isFocused, menuVisible, showIntro, state.matchSetupComplete, mode, shareMatchDetailUser, setInfoModal, isRemoteEnabled, remoteControllerType, handleLeftPress, handleRightPress, handleLeftLongPress]);
 
   const toggleMute = useCallback(() => {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
@@ -1422,14 +1628,13 @@ if (isLeftPhysicalSide) {
   const openMenu = useCallback(() => {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
     setModalTab('menu');
-    setSelectedMatch(null);
     setMenuVisible(true);
   }, []);
 
   const closeMenu = useCallback(() => {
     if (!state.isMatchActive) return;
     setMenuVisible(false);
-    setTimeout(() => { setModalTab('menu'); setSelectedMatch(null); }, 300);
+    setTimeout(() => { setModalTab('menu'); }, 300);
   }, [state.isMatchActive]);
 
   const handleResumeMatch = useCallback(() => {
@@ -1456,7 +1661,27 @@ if (isLeftPhysicalSide) {
         soundRef.current.unloadAsync().catch(() => {});
         soundRef.current = null;
       }
-      setState({ ...getInitialState(), matchSetupComplete: false });
+      {
+        const pers = matchUserDefaultsRef.current.personalization;
+        setScoreboardBackgroundColor(pers.scoreboardBackgroundColor);
+        setSwapSideGames([...pers.swapSideGames]);
+        setGamesToWinSet(pers.gamesToWinSet);
+        setIsMiniGameActive(pers.isMiniGameActive);
+        setMiniGameCount(pers.miniGameCount);
+        setMiniGamePointsToWin(pers.miniGamePointsToWin);
+        setCustomTeamNameBlue(pers.customTeamNameBlue || '');
+        setCustomTeamNameRed(pers.customTeamNameRed || '');
+        setState({
+          ...getInitialState(),
+          matchSetupComplete: false,
+          scoreMode: pers.scoreMode,
+          swapSideGames: [...pers.swapSideGames],
+          gamesToWinSet: pers.gamesToWinSet,
+          isMiniGameActive: pers.isMiniGameActive,
+          miniGameCount: pers.miniGameCount,
+          miniGamePointsToWin: pers.miniGamePointsToWin,
+        });
+      }
     }
     setMenuVisible(false);
   }, [mode, state]);
@@ -1478,36 +1703,58 @@ if (isLeftPhysicalSide) {
         if (stored && ['en', 'es', 'tr'].includes(stored)) setLanguage(stored);
       } catch (e) {}
     };
-    const loadPastMatches = async () => {
-      try {
-        const stored = await AsyncStorage.getItem('@padel_pastMatches');
-        if (stored) {
-          const parsed = JSON.parse(stored);
-          if (Array.isArray(parsed)) setPastMatches(parsed.slice(0, 20));
-        }
-      } catch (e) {
-        console.log("Son maçlar yüklenemedi:", e);
-      }
-    };
     loadPlayers();
     loadLanguage();
-    loadPastMatches();
   }, []);
 
   useEffect(() => {
-    if (pastMatches.length === 0) return;
-    AsyncStorage.setItem('@padel_pastMatches', JSON.stringify(pastMatches)).catch(() => {});
-  }, [pastMatches]);
-
-  useEffect(() => {
-    if (mode === 'offline' || !auth.currentUser) return;
+    if (!auth.currentUser) return;
     const unsub = onSnapshot(doc(db, 'users', auth.currentUser.uid), async (document) => {
       if (document.exists()) {
         const data = document.data();
         
         if (data.username) setMyUsername(data.username);
-        // YENİ: avatarUrl'yi de state'e ekliyoruz
-        setMyProfile({ age: data.age || '', country: data.country || 'TR', gender: data.gender || 'M', aiAvatarUrl: data.aiAvatarUrl || null, avatarUrl: data.avatarUrl || null, fullName: data.fullName || '', totalMatches: data.totalMatches ?? 0, wins: data.wins ?? 0, losses: data.losses ?? 0 });
+        setMyProfile({
+          age: data.age || '',
+          country: data.country || 'TR',
+          gender: data.gender || 'M',
+          aiAvatarUrl: data.aiAvatarUrl || null,
+          avatarUrl: data.avatarUrl || null,
+          fullName: data.fullName || '',
+          totalMatches: data.totalMatches ?? 0,
+          wins: data.wins ?? 0,
+          losses: data.losses ?? 0,
+          padelLevel: data.padelLevel,
+          settings: data.settings ?? null,
+        });
+
+        const full = mergeAllUserMatchSettings(data.settings);
+        matchUserDefaultsRef.current = full;
+        const { personalization: pers, remote: rem } = full;
+        setRemoteControllerType(rem.controllerType);
+        setTempRemoteControllerType(rem.controllerType);
+        setIsRemoteEnabled(rem.isRemoteEnabled);
+        setTempIsRemoteEnabled(rem.isRemoteEnabled);
+        setCustomTeamNameBlue(pers.customTeamNameBlue || '');
+        setCustomTeamNameRed(pers.customTeamNameRed || '');
+        setScoreboardBackgroundColor(pers.scoreboardBackgroundColor);
+        setSwapSideGames([...pers.swapSideGames]);
+        setGamesToWinSet(pers.gamesToWinSet);
+        setIsMiniGameActive(pers.isMiniGameActive);
+        setMiniGameCount(pers.miniGameCount);
+        setMiniGamePointsToWin(pers.miniGamePointsToWin);
+        setState((prev) => {
+          if (matchHydratedFromRouteRef.current || !isMatchStatePristineForUserDefaults(prev)) return prev;
+          return {
+            ...prev,
+            scoreMode: pers.scoreMode,
+            swapSideGames: [...pers.swapSideGames],
+            gamesToWinSet: pers.gamesToWinSet,
+            isMiniGameActive: pers.isMiniGameActive,
+            miniGameCount: pers.miniGameCount,
+            miniGamePointsToWin: pers.miniGamePointsToWin,
+          };
+        });
 
         const friendUids = data.friends || [];
         if (friendUids.length > 0) {
@@ -1518,7 +1765,7 @@ if (isLeftPhysicalSide) {
               if (fDoc.exists()) {
                 const fData = fDoc.data();
                 // YENİ: Arkadaşın avatarUrl'sini de listeye ekliyoruz
-                fList.push({ uid: uid, name: fData.username, fullName: fData.fullName || '', age: fData.age, country: fData.country, gender: fData.gender || 'M', aiAvatarUrl: fData.aiAvatarUrl || null, avatarUrl: fData.avatarUrl || null, totalMatches: fData.totalMatches ?? 0, wins: fData.wins ?? 0, losses: fData.losses ?? 0 });
+                fList.push({ uid: uid, name: fData.username, fullName: fData.fullName || '', age: fData.age, country: fData.country, gender: fData.gender || 'M', aiAvatarUrl: fData.aiAvatarUrl || null, avatarUrl: fData.avatarUrl || null, totalMatches: fData.totalMatches ?? 0, wins: fData.wins ?? 0, losses: fData.losses ?? 0, padelLevel: fData.padelLevel });
               }
             } catch (e) {}
           }
@@ -1527,83 +1774,88 @@ if (isLeftPhysicalSide) {
       }
     });
     return () => unsub();
-  }, [mode]);
+  }, [auth.currentUser?.uid]);
   
   useEffect(() => {
-    if (mode === 'host' && roomId) {
-      const syncToCloud = async () => {
-        try {
-          await setDoc(doc(db, "matches", roomId), state, { merge: true });
-        } catch (e) {
-          console.log("Firebase sync error:", e);
-        }
-      };
-      syncToCloud();
-    }
+    if (mode !== 'host' || !roomId) return;
+    const timeoutId = setTimeout(async () => {
+      try {
+        await update(ref(rtdb, `matches/${roomId}`), state);
+      } catch (e) {
+        console.log("RTDB sync error:", e);
+      }
+    }, 800);
+    return () => clearTimeout(timeoutId);
   }, [state, mode, roomId]);
 
   useEffect(() => {
-    if (mode === 'host' && roomId) {
-      const unsub = onSnapshot(doc(db, "matches", roomId), (docSnap) => {
-        if (docSnap.exists()) {
-          const data = docSnap.data();
-          if (data.activeViewers) setActiveViewers(data.activeViewers);
-        }
-      });
-      return () => unsub();
-    }
-  }, [mode, roomId]);
-
-  useEffect(() => {
-    if (mode === 'viewer' && roomId && auth.currentUser) {
-      const roomRef = doc(db, 'matches', roomId);
-      updateDoc(roomRef, { activeViewers: arrayUnion(auth.currentUser.uid) }).catch(()=>{});
-      
-      return () => {
-        updateDoc(roomRef, { activeViewers: arrayRemove(auth.currentUser.uid) }).catch(()=>{});
+    if (mode === 'viewer') return;
+    if (!state.matchId || String(state.matchId).trim() === '') return;
+    if (!state.isMatchActive && !state.matchWinner) return;
+    const t = setTimeout(() => {
+      const s = stateRef.current;
+      if (!s.matchId || String(s.matchId).trim() === '') return;
+      const participants = [...new Set([...(s.participantUids || []), auth.currentUser?.uid].filter(Boolean))];
+      const payload = {
+        ...s,
+        lastUpdatedAt: s.lastUpdatedAt ?? Date.now(),
+        status: s.status ?? deriveMatchStatus(s),
+        participants,
       };
-    }
+      setDoc(doc(db, 'matches', String(s.matchId).trim()), payload, { merge: true }).catch(() => {});
+    }, 500);
+    return () => clearTimeout(t);
+  }, [state, mode, auth.currentUser?.uid]);
+
+  useEffect(() => {
+    if (mode !== 'host' || !roomId) return;
+    const unsub = onValue(ref(rtdb, `matches/${roomId}/activeViewers`), (snapshot) => {
+      const val = snapshot.val();
+      setActiveViewers(val ? Object.keys(val) : []);
+    });
+    return () => unsub();
   }, [mode, roomId]);
 
   useEffect(() => {
-    if (mode === 'viewer' && roomId) {
-      const unsubscribe = onSnapshot(doc(db, "matches", roomId), (docSnap) => {
-        if (docSnap.exists()) {
-          const data = docSnap.data();
-          
-          if (!data.pointLog) {
-            Alert.alert(t.roomClosedTitle, t.roomClosedMessage);
-            if (navigation.canGoBack()) navigation.goBack();
-            else navigation.navigate('LobbyScreen');
-            return;
-          }
+    if (mode !== 'viewer' || !roomId || !auth.currentUser) return;
+    set(ref(rtdb, `matches/${roomId}/activeViewers/${auth.currentUser.uid}`), true).catch(() => {});
+    return () => {
+      remove(ref(rtdb, `matches/${roomId}/activeViewers/${auth.currentUser.uid}`)).catch(() => {});
+    };
+  }, [mode, roomId]);
 
-          setState(data);
-          if (data.activeViewers) setActiveViewers(data.activeViewers);
-          
-          if (data.lastAnnouncement && data.lastAnnouncement.timestamp > lastAnnouncedTimestamp.current) {
-              lastAnnouncedTimestamp.current = data.lastAnnouncement.timestamp;
-              stopTensionSound(); 
-              
-              if (data.lastAnnouncement.eventType === 'undo') {
-                announceUndo(data, isMuted, language, getDisplayTeamName);
-              } else {
-                const ann = data.lastAnnouncement;
-                announceScore(data, ann.eventType, ann.teamName, isMuted, ann.extra, isFunnyMode, language, ann.swap, getDisplayTeamName, null, playTensionSound, getPlayerDisplayName);
-              }
-            }
-          } else {
-            Alert.alert(t.roomClosedTitle, t.roomClosedMessage);
-            if (navigation.canGoBack()) {
-              navigation.goBack();
-            } else {
-              navigation.navigate('LobbyScreen');
-            }
-          }
-        });
-        return () => unsubscribe();
+  useEffect(() => {
+    if (mode !== 'viewer' || !roomId) return;
+    const unsubscribe = onValue(ref(rtdb, `matches/${roomId}`), (snapshot) => {
+      if (!snapshot.exists()) {
+        Alert.alert(t.roomClosedTitle, t.roomClosedMessage);
+        if (navigation.canGoBack()) navigation.goBack();
+        else navigation.navigate('LobbyScreen');
+        return;
       }
-    }, [mode, roomId, isMuted, isFunnyMode, language, getDisplayTeamName, playTensionSound, navigation, stopTensionSound, t]);
+      const data = snapshot.val();
+      if (!data.pointLog) {
+        Alert.alert(t.roomClosedTitle, t.roomClosedMessage);
+        if (navigation.canGoBack()) navigation.goBack();
+        else navigation.navigate('LobbyScreen');
+        return;
+      }
+      setState(data);
+      const viewers = data.activeViewers ? Object.keys(data.activeViewers) : [];
+      setActiveViewers(viewers);
+      if (data.lastAnnouncement && data.lastAnnouncement.timestamp > lastAnnouncedTimestamp.current) {
+        lastAnnouncedTimestamp.current = data.lastAnnouncement.timestamp;
+        stopTensionSound();
+        if (data.lastAnnouncement.eventType === 'undo') {
+          announceUndo(data, isMuted, language, getDisplayTeamName);
+        } else {
+          const ann = data.lastAnnouncement;
+          announceScore(data, ann.eventType, ann.teamName, isMuted, ann.extra, isFunnyMode, language, ann.swap, getDisplayTeamName, null, playTensionSound, getPlayerDisplayName);
+        }
+      }
+    });
+    return () => unsubscribe();
+  }, [mode, roomId, isMuted, isFunnyMode, language, getDisplayTeamName, playTensionSound, navigation, stopTensionSound, t]);
 
 // Menülerde serbest bırak, maç veya intro başladığında yataya (Landscape) kilitle
 useEffect(() => {
@@ -1635,12 +1887,23 @@ useEffect(() => {
       const s = stateRef.current;
       const hasOngoing = s.matchSetupComplete && !s.matchWinner && (s.leftGames > 0 || s.rightGames > 0 || s.leftSets > 0 || s.rightSets > 0 || (s.pointLog && s.pointLog.length > 0));
       if (hasOngoing) {
-        const incomplete = { ...s, endTime: null };
-        AsyncStorage.getItem('@padel_pastMatches').then((stored) => {
-          const prev = stored ? JSON.parse(stored) : [];
-          const next = [incomplete, ...prev].slice(0, 20);
-          AsyncStorage.setItem('@padel_pastMatches', JSON.stringify(next));
-        }).catch(() => {});
+        const participants = [...new Set([...(s.participantUids || []), auth.currentUser?.uid].filter(Boolean))];
+        const incomplete = {
+          ...s,
+          endTime: null,
+          lastUpdatedAt: Date.now(),
+          status: 'active',
+          participants,
+        };
+        mergePastMatchesIntoStorage((prev) => {
+          const filtered = prev.filter((match) => !isSameStoredMatch(match, incomplete));
+          return [incomplete, ...filtered];
+        }).then(() => {
+          if (auth.currentUser) {
+            const docId = getMatchFirestoreDocId(incomplete);
+            setDoc(doc(db, 'users', auth.currentUser.uid, 'matchHistory', docId), incomplete, { merge: true }).catch(() => {});
+          }
+        });
       }
     };
   }, []);
@@ -1679,13 +1942,34 @@ useEffect(() => {
     hasAnnouncedMatch.current = true;
 
     const endTime = Date.now();
-    const completedMatch = { ...state, endTime };
-    setPastMatches((prev) => [completedMatch, ...prev].slice(0, 20));
+    const participants = [...new Set([...(state.participantUids || []), auth.currentUser?.uid].filter(Boolean))];
+    const completedMatch = {
+      ...state,
+      endTime,
+      lastUpdatedAt: endTime,
+      status: 'completed',
+      participants,
+    };
+    mergePastMatchesIntoStorage((prev) => {
+      const filtered = prev.filter((match) => !isSameStoredMatch(match, completedMatch));
+      return [completedMatch, ...filtered];
+    });
 
     if (auth.currentUser && (state.participantUids?.length || 0) > 0) {
       const uids = state.participantUids.includes(auth.currentUser.uid) ? state.participantUids : [auth.currentUser.uid, ...(state.participantUids || [])];
-      const matchId = `${state.startTime}`;
-      Promise.all(uids.map((uid) => setDoc(doc(db, 'users', uid, 'matchHistory', matchId), completedMatch).catch(() => {})));
+      const historyDocId = getMatchFirestoreDocId(state);
+      Promise.all(uids.map((uid) => setDoc(doc(db, 'users', uid, 'matchHistory', historyDocId), completedMatch, { merge: true }).catch(() => {})));
+      // Cloud Function'ı tetiklemek için maçı merkezi 'completedMatches' koleksiyonuna yaz
+      setDoc(doc(db, 'completedMatches', historyDocId), {
+        matchId: historyDocId,
+        winner,
+        blue1: state.players.blue1 || null,
+        blue2: state.players.blue2 || null,
+        red1: state.players.red1 || null,
+        red2: state.players.red2 || null,
+        timestamp: Date.now(),
+        processed: false,
+      }).catch((e) => console.log('Completed match kaydı hatası:', e));
     }
 
     (async () => {
@@ -1719,155 +2003,217 @@ useEffect(() => {
     }
   }, [state.matchWinner, isMuted, language, getDisplayTeamName, stopTensionSound]);
 
+  // Android: Tek/çift tuş kumandada sistem ses çubuğunu gizle — ilk basışın KeyEvent'e düşmesi ve çift tıklama zorunluluğunu azaltır.
+  // (react-native-volume-manager API: showNativeVolumeUI; `showVolumeUI({ show })` yoktur.)
+  useEffect(() => {
+    if (Platform.OS !== 'android') return undefined;
+    if (IS_EXPO_GO) return undefined;
+    const hideVolumeUI =
+      isRemoteEnabled &&
+      (remoteControllerType === 'oneButton' || remoteControllerType === 'twoButton');
+    try {
+      VolumeManager?.showNativeVolumeUI?.({ enabled: !hideVolumeUI });
+    } catch (e) {
+      console.warn('Sistem ses çubuğu ayarı uygulanamadı:', e);
+    }
+    return undefined;
+  }, [isRemoteEnabled, remoteControllerType]);
+
+  useEffect(() => {
+    return () => {
+      if (Platform.OS !== 'android' || IS_EXPO_GO) return;
+      try {
+        VolumeManager?.showNativeVolumeUI?.({ enabled: true });
+      } catch (_) { /* ignore */ }
+    };
+  }, []);
+
   useEffect(() => {
     if (Platform.OS === 'web') return; // Web ortamında fiziksel ses tuşu donanımı aranmaz
     if (!isRemoteEnabled || remoteControllerType !== 'oneButton') return;
     
     // YENİ: Uygulamanın standart "Expo Go" içinde mi yoksa gerçek bir Build/Dev Client'ta mı olduğunu kesin olarak anlar
-    const isExpoGo = Constants.default?.executionEnvironment === 'storeClient' || Constants.default?.appOwnership === 'expo';
+    const isExpoGo = IS_EXPO_GO;
     
     if (isExpoGo) {
       console.log("Expo Go ortamında fiziksel ses tuşları dinlenemez. Kırmızı ekran engellendi.");
       return; // Expo Go'da kütüphaneyi HİÇ ÇAĞIRMADAN iptal eder, böylece kırmızı ekran ÇIKMAZ!
     }
 
-    let VolumeManager;
     let volumeListener;
 
-    try { 
-      // Sadece gerçek uygulamada veya Dev Client'ta burası çalışır
-      VolumeManager = require('react-native-volume-manager').VolumeManager; 
-      
-      VolumeManager.showNativeVolumeUI({ enabled: false });
-      VolumeManager.setVolume(0.7);
+    try {
+      // Ses çubuğunu gizle ve referans sesi ayarla
+      VolumeManager?.showNativeVolumeUI?.({ enabled: false });
+      VolumeManager?.setVolume?.(0.5);
+      ignoreNextVolumeChange.current = true;
+      lastVolume.current = 0.5;
 
-      volumeListener = VolumeManager.addVolumeListener((result) => {
+      volumeListener = VolumeManager?.addVolumeListener?.((result) => {
+        if (
+          menuVisible ||
+          mode === 'viewer' ||
+          !isFocused ||
+          showIntro ||
+          (!state.matchSetupComplete && mode !== 'viewer') ||
+          !!shareMatchDetailUser ||
+          !!(setInfoModal && setInfoModal.visible)
+        ) return;
+
         if (ignoreNextVolumeChange.current) {
           ignoreNextVolumeChange.current = false;
           lastVolume.current = result.volume;
           return;
         }
-        if (result.volume === lastVolume.current) return;
-        if (result.volume < lastVolume.current) {
-          lastVolume.current = result.volume;
-          return;
-        }
-        lastVolume.current = result.volume;
 
-        if (buttonCooldown.current) {
-          if (result.volume >= 0.85) {
-            ignoreNextVolumeChange.current = true;
-            VolumeManager.setVolume(0.7);
+        ignoreNextVolumeChange.current = true;
+        try { VolumeManager?.setVolume?.(0.5); } catch (_) {}
+
+        const now = Date.now();
+        if (oneBtnState.current.startTime === 0) {
+          oneBtnState.current.startTime = now;
+          oneBtnState.current.actionTriggered = 'none';
+        }
+        oneBtnState.current.lastEventTime = now;
+
+        const holdDuration = now - oneBtnState.current.startTime;
+
+        // 4 Saniye Basılı Tutulursa (Undo): 600ms'deki mavi + asıl hedef (kırmızı) birlikte geri alınır
+        if (holdDuration >= 4000 && oneBtnState.current.actionTriggered !== 'undo') {
+          handleTwoButtonPatternUndo();
+          oneBtnState.current.actionTriggered = 'undo';
+        } else if (holdDuration >= 600 && holdDuration < 4000 && oneBtnState.current.actionTriggered === 'none') {
+          handleLeftPress();
+          oneBtnState.current.actionTriggered = 'blue';
+        }
+
+        if (oneBtnReleaseTimer.current) clearTimeout(oneBtnReleaseTimer.current);
+        oneBtnReleaseTimer.current = setTimeout(() => {
+          if (oneBtnState.current.actionTriggered === 'none') {
+            handleRightPress();
           }
-          return; 
-        }
-
-        handleRemoteClick();
-
-        if (result.volume >= 0.85) {
-          ignoreNextVolumeChange.current = true; 
-          VolumeManager.setVolume(0.7);
-        }
-
-        if (safetyResetTimeout.current) clearTimeout(safetyResetTimeout.current);
-        safetyResetTimeout.current = setTimeout(() => {
-          ignoreNextVolumeChange.current = true;
-          VolumeManager.setVolume(0.7);
-        }, 1500);
+          oneBtnState.current.startTime = 0;
+          oneBtnState.current.actionTriggered = 'none';
+          oneBtnReleaseTimer.current = null;
+        }, 400);
       });
-    } catch (e) { 
+    } catch (e) {
       console.log("Ses kütüphanesi başlatılamadı:", e);
-      return; 
+      return;
     }
 
     return () => {
       try {
-        if (volumeListener) volumeListener.remove();
-        if (VolumeManager) VolumeManager.showNativeVolumeUI({ enabled: true });
-        if (safetyResetTimeout.current) clearTimeout(safetyResetTimeout.current);
+        if (oneBtnReleaseTimer.current) clearTimeout(oneBtnReleaseTimer.current);
+        oneBtnReleaseTimer.current = null;
+        volumeListener?.remove?.();
+        VolumeManager?.showNativeVolumeUI?.({ enabled: true });
       } catch (e) {}
+      oneBtnState.current = { startTime: 0, lastEventTime: 0, actionTriggered: 'none' };
     };
-  }, [handleRemoteClick, isRemoteEnabled, remoteControllerType]);
+  }, [handleLeftPress, handleRightPress, handleTwoButtonPatternUndo, isRemoteEnabled, remoteControllerType, menuVisible, mode, isFocused, showIntro, state.matchSetupComplete, shareMatchDetailUser, setInfoModal]);
 
-  const isMediaKeyMode = remoteControllerType === 'multiButton' || remoteControllerType === 'smartwatch';
+  // ÇİFT TUŞ KUMANDA: react-native-volume-manager ile yön tespiti
+  // SesAç → Kırmızı (600ms cooldown) | SesKıs → ilk basış Mavi; basılı tutunca 2sn sonra çift geri al
   useEffect(() => {
-    if (!menuVisible && isRemoteEnabled && isMediaKeyMode) {
+    if (Platform.OS === 'web') return;
+    if (IS_EXPO_GO) return;
+    if (!isRemoteEnabled || remoteControllerType !== 'twoButton') {
+      volDownStartTime.current = 0;
+      return;
+    }
+
+    const TARGET_VOLUME = 0.5;
+
+    try {
+      VolumeManager?.showNativeVolumeUI?.({ enabled: false });
+      VolumeManager?.setVolume?.(TARGET_VOLUME);
+    } catch (_) {}
+
+    ignoreNextVolumeChange.current = true;
+    lastVolume.current = TARGET_VOLUME;
+
+    const listener = VolumeManager?.addVolumeListener?.((result) => {
+      if (
+        menuVisible ||
+        mode === 'viewer' ||
+        !isFocused ||
+        showIntro ||
+        (!state.matchSetupComplete && mode !== 'viewer') ||
+        !!shareMatchDetailUser ||
+        !!(setInfoModal && setInfoModal.visible)
+      ) return;
+
+      if (ignoreNextVolumeChange.current) {
+        ignoreNextVolumeChange.current = false;
+        lastVolume.current = result.volume;
+        return;
+      }
+
+      const isUp = result.volume > lastVolume.current;
+      const isDown = result.volume < lastVolume.current;
+      lastVolume.current = result.volume;
+
+      ignoreNextVolumeChange.current = true;
+      try { VolumeManager?.setVolume?.(TARGET_VOLUME); } catch (_) {}
+
+      const now = Date.now();
+      const timeSinceLastAction = now - lastVolActionTime.current;
+
+      if (isUp) {
+        if (timeSinceLastAction > 600) {
+          handleRightPress();
+          volDownStartTime.current = 0;
+        }
+        lastVolActionTime.current = now;
+      } else if (isDown) {
+        if (timeSinceLastAction > 600) {
+          handleLeftPress();
+          volDownStartTime.current = now;
+        } else if (volDownStartTime.current > 0 && now - volDownStartTime.current >= 2000) {
+          handleTwoButtonPatternUndo();
+          volDownStartTime.current = 0;
+        }
+        lastVolActionTime.current = now;
+      }
+    });
+
+    return () => {
+      try { listener?.remove?.(); } catch (_) {}
+      try { VolumeManager?.showNativeVolumeUI?.({ enabled: true }); } catch (_) {}
+      volDownStartTime.current = 0;
+    };
+  }, [
+    isRemoteEnabled,
+    remoteControllerType,
+    menuVisible,
+    mode,
+    isFocused,
+    showIntro,
+    state.matchSetupComplete,
+    shareMatchDetailUser,
+    setInfoModal,
+    handleLeftPress,
+    handleRightPress,
+    handleTwoButtonPatternUndo,
+  ]);
+
+  useEffect(() => {
+    if (!menuVisible && isRemoteEnabled && remoteControllerType === 'multiButton') {
       const t = setTimeout(() => hiddenInputRef.current?.focus(), 150);
       return () => clearTimeout(t);
     }
   }, [menuVisible, isRemoteEnabled, remoteControllerType]);
 
-// YENİ: Akıllı Saat (TrackPlayer) Entegrasyonu ve Tuş Dinleyicileri
-useEffect(() => {
-  if (Platform.OS === 'web') return; // Web ortamında akıllı saat arka plan servisi bulunmaz
-  const active = state.isMatchActive && isRemoteEnabled && remoteControllerType === 'smartwatch';
-  const isExpoGo = Constants.default?.executionEnvironment === 'storeClient' || Constants.default?.appOwnership === 'expo';
-
-  if (isExpoGo || !active) return;
-
-    let TrackPlayer;
-    try {
-      TrackPlayer = require('react-native-track-player').default;
-    } catch (e) { return; }
-
-    let unmounted = false;
-    let subNext, subPrev, subPlay, subPause;
-
-    const setupPlayer = async () => {
-      try {
-        try { await TrackPlayer.getActiveTrackIndex(); }
-        catch (e) { await TrackPlayer.setupPlayer(); }
-
-        await TrackPlayer.updateOptions({
-          capabilities: [0, 3, 7, 8], // Play, Pause, Next, Previous (Enum ID'leri)
-          compactCapabilities: [0, 3, 7, 8],
-          notificationCapabilities: [0, 3, 7, 8],
-        }).catch(() => {});
-
-        await TrackPlayer.reset();
-        await TrackPlayer.add({
-          id: 'padel_match',
-          url: require('../../assets/hit.wav'),
-          title: 'Padel Scoreboard',
-          artist: 'Kumanda Hazır - Maç Aktif',
-        });
-
-        // YENİ EKLENEN SATIR: Şarkı 1 saniyede bitmesin, sonsuza kadar dönsün!
-        await TrackPlayer.setRepeatMode(1);
-
-        await TrackPlayer.setVolume(0);
-        await TrackPlayer.play();
-
-        // Akıllı saatten gelen İleri/Geri tuşlarını skor fonksiyonlarına bağlıyoruz
-        subNext = TrackPlayer.addEventListener('remote-next', () => {
-          if (!unmounted) handleRightPress();
-        });
-        subPrev = TrackPlayer.addEventListener('remote-previous', () => {
-          if (!unmounted) handleLeftPress();
-        });
-        subPlay = TrackPlayer.addEventListener('remote-play', () => {
-          if (!unmounted) handleLeftLongPress();
-        });
-        subPause = TrackPlayer.addEventListener('remote-pause', () => {
-          if (!unmounted) handleLeftLongPress();
-        });
-
-      } catch (e) { console.log("TrackPlayer setup hatası:", e); }
-    };
-
-    setupPlayer();
-
-    return () => {
-      unmounted = true;
-      try {
-        if (subNext) subNext.remove();
-        if (subPrev) subPrev.remove();
-        if (subPlay) subPlay.remove();
-        if (subPause) subPause.remove();
-        TrackPlayer.stop();
-      } catch (e) {}
-    };
-  }, [state.isMatchActive, isRemoteEnabled, remoteControllerType, handleRightPress, handleLeftPress, handleLeftLongPress]);
+  // Multi-button remote'da klavye dinleyicisinin odakta kalmasini garanti ediyoruz.
+  // Fare pointer/tik'leri araya girse bile oklar doğru şekilde yakalansin diye periyodik focus atiyoruz.
+  useEffect(() => {
+    if (!isRemoteEnabled || remoteControllerType !== 'multiButton' || menuVisible) return;
+    const id = setInterval(() => {
+      hiddenInputRef.current?.focus();
+    }, 600);
+    return () => clearInterval(id);
+  }, [isRemoteEnabled, remoteControllerType, menuVisible]);
 
 
 // YENİ: Performans artışı ve titreme (flicker) engellemek için pool'u Memoize ettik
@@ -1881,7 +2227,8 @@ useEffect(() => {
         age: myProfile.age, country: myProfile.country, gender: myProfile.gender, 
         aiAvatarUrl: myProfile.aiAvatarUrl, avatarUrl: myProfile.avatarUrl,
         avatarSource: myProfile.aiAvatarUrl ? { uri: myProfile.aiAvatarUrl } : (myProfile.avatarUrl ? { uri: myProfile.avatarUrl } : (myProfile.gender === 'F' ? require('../../assets/jane.png') : require('../../assets/jhon.png'))),
-        totalMatches: myProfile.totalMatches ?? 0, wins: myProfile.wins ?? 0, losses: myProfile.losses ?? 0
+        totalMatches: myProfile.totalMatches ?? 0, wins: myProfile.wins ?? 0, losses: myProfile.losses ?? 0,
+        padelLevel: myProfile.padelLevel,
       });
     }
     
@@ -1892,7 +2239,8 @@ useEffect(() => {
           age: f.age, country: f.country, gender: f.gender, 
           aiAvatarUrl: f.aiAvatarUrl, avatarUrl: f.avatarUrl,
           avatarSource: f.aiAvatarUrl ? { uri: f.aiAvatarUrl } : (f.avatarUrl ? { uri: f.avatarUrl } : (f.gender === 'F' ? require('../../assets/jane.png') : require('../../assets/jhon.png'))),
-          totalMatches: f.totalMatches ?? 0, wins: f.wins ?? 0, losses: f.losses ?? 0
+          totalMatches: f.totalMatches ?? 0, wins: f.wins ?? 0, losses: f.losses ?? 0,
+          padelLevel: f.padelLevel,
         }); 
       }
     });
@@ -1941,7 +2289,8 @@ useEffect(() => {
       avatar: p.avatarSource || require('../../assets/jhon.png'),
       totalMatches: p.totalMatches ?? 0,
       wins: p.wins ?? 0,
-      losses: p.losses ?? 0
+      losses: p.losses ?? 0,
+      padelLevel: p.padelLevel,
     };
   }, [combinedPool, language]);
 
@@ -1953,7 +2302,11 @@ useEffect(() => {
   }, [combinedPool]);
 
   return (
-    <View style={[styles.container, { backgroundColor: scoreboardBackgroundColor }]}>
+    <View 
+      style={[styles.container, { backgroundColor: matchRootBackgroundColor }]}
+      onTouchStart={handleSmartTouchStart} 
+      onTouchEnd={handleSmartTouchEnd}
+    >
       <TextInput
         ref={hiddenInputRef}
         style={{ position: 'absolute', width: 0, height: 0, opacity: 0 }}
@@ -1963,7 +2316,7 @@ useEffect(() => {
         spellCheck={false}
         onKeyPress={handleHardwareKeyPress}
         onBlur={() => {
-          if (isRemoteEnabled && (remoteControllerType === 'multiButton' || remoteControllerType === 'smartwatch') && !menuVisible) {
+          if (isRemoteEnabled && remoteControllerType === 'multiButton' && !menuVisible) {
             setTimeout(() => hiddenInputRef.current?.focus(), 100);
           }
         }}
@@ -2010,19 +2363,19 @@ useEffect(() => {
 
       <View style={styles.topRightRow}>
         <Pressable style={styles.iconButton} onPress={toggleMute} hitSlop={8}>
-          <View style={[styles.menuIconWrap, isLightScoreboardBg && styles.menuIconWrapLightBg]}>
-            <Ionicons name={isMuted ? 'volume-mute' : 'volume-high'} size={26} color={isLightScoreboardBg ? '#555555' : '#ffffff'} />
+          <View style={[styles.menuIconWrap, isLightMatchChrome && styles.menuIconWrapLightBg]}>
+            <Ionicons name={isMuted ? 'volume-mute' : 'volume-high'} size={26} color={isLightMatchChrome ? '#555555' : '#ffffff'} />
           </View>
         </Pressable>
         <Pressable style={styles.iconButton} onPress={openMenu} hitSlop={8}>
-          <View style={[styles.menuIconWrap, isLightScoreboardBg && styles.menuIconWrapLightBg]}>
-            <Ionicons name="settings" size={28} color={isLightScoreboardBg ? '#555555' : '#ffffff'} />
+          <View style={[styles.menuIconWrap, isLightMatchChrome && styles.menuIconWrapLightBg]}>
+            <Ionicons name="settings" size={28} color={isLightMatchChrome ? '#555555' : '#ffffff'} />
           </View>
         </Pressable>
       </View>
 
-      <View style={[styles.mainRow, { flexDirection: state.isCourtSwapped ? 'row-reverse' : 'row' }]} onTouchStart={handleSmartTouchStart} onTouchEnd={handleSmartTouchEnd}>
-        <View style={styles.half}>
+      <View style={[styles.mainRow, { flexDirection: state.isCourtSwapped ? 'row-reverse' : 'row' }]}>
+      <View style={styles.half}>
           <View style={styles.scoreNumberWrap}>
             <Animated.View style={{ opacity: blueBlinkAnim, width: '100%', alignItems: 'center', justifyContent: 'center' }}>
               <Text style={[styles.scoreText, styles.neonBlueGlow, { fontSize: scoreFontSize }]} numberOfLines={1} adjustsFontSizeToFit>{leftPoint}</Text>
@@ -2033,7 +2386,7 @@ useEffect(() => {
           </View>
         </View>
         <View style={styles.dividerWrap}>
-          <View style={[styles.divider, isLightScoreboardBg && { backgroundColor: '#333' }]} />
+          <View style={[styles.divider, isLightMatchChrome && { backgroundColor: '#333' }]} />
           {state.pointLog && state.pointLog.length > 0 && state.leftPointsIndex + state.rightPointsIndex > 0 && (
             <View
               pointerEvents="none"
@@ -2058,22 +2411,64 @@ useEffect(() => {
         </View>
       </View>
 
-      <View style={styles.centralGamesRow} pointerEvents="none">
+      <Pressable
+        style={styles.centralGamesRow}
+        onPress={() =>
+          setSetInfoModal({
+            visible: true,
+            title: t.activeSet || 'Aktif Set',
+            leftGames: state.leftGames,
+            rightGames: state.rightGames,
+          })
+        }
+      >
         <View style={[styles.centralHalf, styles.centralHalfLeft]}>
           <ScoreBar count={state.isCourtSwapped ? state.rightGames : state.leftGames} color={state.isCourtSwapped ? GAMES_RED_COLOR : GAMES_BLUE_COLOR} showNumber={true} isRightSide={false} />
         </View>
         <View style={[styles.centralHalf, styles.centralHalfRight]}>
           <ScoreBar count={state.isCourtSwapped ? state.leftGames : state.rightGames} color={state.isCourtSwapped ? GAMES_BLUE_COLOR : GAMES_RED_COLOR} showNumber={true} isRightSide={true} />
         </View>
-      </View>
-      <View style={styles.centralSetsRow} pointerEvents="none">
+      </Pressable>
+      {completedSetsSummary.length > 0 && (
+        <View style={styles.completedSetsStrip} pointerEvents="box-none">
+          {completedSetsSummary.map((s) => (
+            <Pressable
+              key={s.setIndex}
+              style={({ pressed }) => [styles.completedSetChip, pressed && { opacity: 0.88 }]}
+              onPress={() =>
+                setSetInfoModal({
+                  visible: true,
+                  title: `${t.set} ${s.setIndex}`,
+                  leftGames: s.leftGames,
+                  rightGames: s.rightGames,
+                })
+              }
+            >
+              <Text style={styles.completedSetChipTextBlue}>{s.leftGames}</Text>
+              <Text style={styles.completedSetChipDash}>-</Text>
+              <Text style={styles.completedSetChipTextRed}>{s.rightGames}</Text>
+            </Pressable>
+          ))}
+        </View>
+      )}
+      <Pressable
+        style={styles.centralSetsRow}
+        onPress={() =>
+          setSetInfoModal({
+            visible: true,
+            title: t.setsLabel,
+            leftGames: state.leftSets,
+            rightGames: state.rightSets,
+          })
+        }
+      >
         <View style={[styles.centralHalf, styles.centralHalfLeft]}>
           <ScoreBar count={state.isCourtSwapped ? state.rightSets : state.leftSets} color={state.isCourtSwapped ? SETS_RED_COLOR : SETS_BLUE_COLOR} bordered />
         </View>
         <View style={[styles.centralHalf, styles.centralHalfRight]}>
           <ScoreBar count={state.isCourtSwapped ? state.leftSets : state.rightSets} color={state.isCourtSwapped ? SETS_BLUE_COLOR : SETS_RED_COLOR} bordered />
         </View>
-      </View>
+      </Pressable>
 
       {!matchWinner && (state.servingTeam === 'blue' || state.servingTeam === 'red') && (
         <View style={[styles.serverIndicatorWrap, styles[`serverIndicator_${getServerIndicatorPosition()}`]]} pointerEvents="none">
@@ -2121,17 +2516,29 @@ useEffect(() => {
 
       <Modal visible={!state.matchSetupComplete && mode !== 'viewer'} transparent animationType="slide">
         <KeyboardAvoidingView style={styles.setupModalRoot} behavior={Platform.OS === 'ios' ? 'padding' : undefined} keyboardVerticalOffset={0}>
-          <SafeAreaView style={styles.setupModalOverlay} edges={['top', 'bottom']}>
-            <View style={[styles.setupModalContent, isPortrait && { maxWidth: '92%' }]}>
+          <SafeAreaView
+            style={[
+              styles.setupModalOverlay,
+              { backgroundColor: menuColors.modalOverlay || (theme === 'dark' ? 'rgba(0,0,0,0.85)' : 'rgba(0,0,0,0.45)') },
+            ]}
+            edges={['top', 'bottom']}
+          >
+            <View
+              style={[
+                styles.setupModalContent,
+                isPortrait && { maxWidth: '92%' },
+                { backgroundColor: menuColors.card, borderWidth: 1, borderColor: menuColors.border },
+              ]}
+            >
               
               {pickingPlayerFor ? (
                 <View style={{ flex: 1, width: '100%', alignItems: 'center' }}>
                   <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 10, width: '100%' }}>
                     <Pressable
-                      style={({ pressed }) => [{ padding: 8, borderRadius: 8, backgroundColor: 'rgba(255,255,255,0.1)' }, pressed && { opacity: 0.7 }]}
+                      style={({ pressed }) => [{ padding: 8, borderRadius: 8, backgroundColor: menuColors.inputBg }, pressed && { opacity: 0.7 }]}
                       onPress={() => setPickingPlayerFor(null)}
                     >
-                      <Ionicons name="arrow-back" size={24} color="#fff" />
+                      <Ionicons name="arrow-back" size={24} color={menuColors.text} />
                     </Pressable>
                     <TextInput
                       style={[styles.setupInput, styles.setupInputAddPlayer, { flex: 1 }]}
@@ -2188,13 +2595,13 @@ useEffect(() => {
                 <>
 <ScrollView style={{ flexGrow: 1, flexShrink: 1, width: '100%' }} contentContainerStyle={styles.setupScrollContent} keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={true} bounces={true}>
                     
-                    <Text style={[styles.modalTitle, styles.setupPlayersTitle, { marginBottom: 10, marginTop: 5 }]}>{t.teams || 'Takımlar'}</Text>
+                    <Text style={[styles.modalTitle, styles.setupPlayersTitle, { marginBottom: 10, marginTop: 5, color: menuColors.text }]}>{t.teams || 'Takımlar'}</Text>
                     <View style={{ flexDirection: isPortrait ? 'column' : 'row', gap: 15, marginBottom: 25, paddingHorizontal: 15 }}>
                       <TextInput style={[styles.setupInput, styles.setupInputBlue, { flex: 1, textAlign: 'center', color: '#fff', fontWeight: 'bold', minHeight: 44, paddingVertical: 10 }]} value={customTeamNameBlue} onChangeText={setCustomTeamNameBlue} placeholder={t.blue} placeholderTextColor="rgba(255,255,255,0.5)" />
                       <TextInput style={[styles.setupInput, styles.setupInputRed, { flex: 1, textAlign: 'center', color: '#fff', fontWeight: 'bold', minHeight: 44, paddingVertical: 10 }]} value={customTeamNameRed} onChangeText={setCustomTeamNameRed} placeholder={t.red} placeholderTextColor="rgba(255,255,255,0.5)" />
                     </View>
 
-                    <Text style={[styles.modalTitle, styles.setupPlayersTitle]}>{t.players}</Text>
+                    <Text style={[styles.modalTitle, styles.setupPlayersTitle, { color: menuColors.text }]}>{t.players}</Text>
                     <View style={styles.setupSection}>
                       <View style={styles.setupPlayersGrid}>
                         <View style={styles.setupPlayersGridRow}>
@@ -2294,9 +2701,62 @@ useEffect(() => {
                         }
                         const startNewMatch = async () => {
                           const hasOngoing = (state.leftGames > 0 || state.rightGames > 0 || state.leftSets > 0 || state.rightSets > 0 || (state.pointLog && state.pointLog.length > 0));
-                          if (hasOngoing) setPastMatches((prev) => [{ ...state, endTime: null }, ...prev].slice(0, 20));
+                          if (hasOngoing) {
+                            const cur = stateRef.current;
+                            const participants = [...new Set([...(cur.participantUids || []), auth.currentUser?.uid].filter(Boolean))];
+                            const incomplete = {
+                              ...cur,
+                              endTime: null,
+                              lastUpdatedAt: Date.now(),
+                              status: 'active',
+                              participants,
+                            };
+                            mergePastMatchesIntoStorage((prev) => {
+                              const filtered = prev.filter((match) => !isSameStoredMatch(match, incomplete));
+                              return [incomplete, ...filtered];
+                            });
+                            if (auth.currentUser) {
+                              const docId = getMatchFirestoreDocId(incomplete);
+                              setDoc(doc(db, 'users', auth.currentUser.uid, 'matchHistory', docId), incomplete, { merge: true }).catch(() => {});
+                            }
+                          }
                           
-                          setState({ ...getInitialState(), matchSetupComplete: true, isMatchActive: true, isMiniGameActive, miniGameCount, miniGamePointsToWin, players: setupPlayers, servingTeam: setupServingTeam, startingServingTeam: setupServingTeam, swapSideGames: [...swapSideGames], gamesToWinSet, participantUids: auth.currentUser ? [auth.currentUser.uid] : [] });
+                          {
+                            const pers = matchUserDefaultsRef.current.personalization;
+                            const md = route?.params?.matchData;
+                            const newMatchId =
+                              (roomId != null && String(roomId).trim() !== '' && String(roomId).trim()) ||
+                              (md?.id != null && String(md.id).trim() !== '' && String(md.id).trim()) ||
+                              (md?.matchId != null && String(md.matchId).trim() !== '' && String(md.matchId).trim()) ||
+                              generateNewMatchId();
+                            const nowTs = Date.now();
+                            setScoreboardBackgroundColor(pers.scoreboardBackgroundColor);
+                            setSwapSideGames([...pers.swapSideGames]);
+                            setGamesToWinSet(pers.gamesToWinSet);
+                            setIsMiniGameActive(pers.isMiniGameActive);
+                            setMiniGameCount(pers.miniGameCount);
+                            setMiniGamePointsToWin(pers.miniGamePointsToWin);
+                            setCustomTeamNameBlue(pers.customTeamNameBlue || '');
+                            setCustomTeamNameRed(pers.customTeamNameRed || '');
+                            setState({
+                              ...getInitialState(),
+                              matchSetupComplete: true,
+                              isMatchActive: true,
+                              isMiniGameActive: pers.isMiniGameActive,
+                              miniGameCount: pers.miniGameCount,
+                              miniGamePointsToWin: pers.miniGamePointsToWin,
+                              players: setupPlayers,
+                              servingTeam: setupServingTeam,
+                              startingServingTeam: setupServingTeam,
+                              swapSideGames: [...pers.swapSideGames],
+                              gamesToWinSet: pers.gamesToWinSet,
+                              scoreMode: pers.scoreMode,
+                              participantUids: auth.currentUser ? [auth.currentUser.uid] : [],
+                              matchId: newMatchId,
+                              lastUpdatedAt: nowTs,
+                              status: 'active',
+                            });
+                          }
                           
                           // İNTROYU TETİKLE (Müzik şov bitince GO tuşunda çalacak)
                           setShowIntro(true); 
@@ -2327,80 +2787,117 @@ useEffect(() => {
       </Modal>
 
       <Modal visible={menuVisible} transparent animationType="fade" onRequestClose={closeMenu}>
-        <View style={[styles.modalOverlay, { backgroundColor: menuColors.modalOverlay || (theme === 'dark' ? 'rgba(0,0,0,0.94)' : 'rgba(0,0,0,0.5)') }]}>
+        <View style={[
+          styles.modalOverlay,
+          { backgroundColor: menuColors.modalOverlay || (theme === 'dark' ? 'rgba(0,0,0,0.94)' : 'rgba(0,0,0,0.5)') },
+          modalTab !== 'menu' && isPortrait && styles.modalOverlayFullscreenPortrait,
+        ]}>
           <Pressable style={StyleSheet.absoluteFill} onPress={closeMenu} pointerEvents={state.isMatchActive ? 'auto' : 'none'} />
-          <View style={[styles.modalContent, modalTab !== 'menu' && styles.modalContentFullscreen, isPortrait && { maxWidth: '100%', maxHeight: '100%', flex: 1, paddingTop: 40 }, { backgroundColor: menuColors.card, borderColor: menuColors.border }]}>
+          <View style={[
+            styles.modalContent,
+            modalTab !== 'menu' && styles.modalContentFullscreen,
+            isPortrait && modalTab !== 'menu' && styles.modalContentPortraitFill,
+            modalTab === 'remoteSettings' && isPortrait && { flex: 1, minHeight: 0 },
+            { backgroundColor: menuColors.card, borderColor: menuColors.border },
+          ]}>
           <View style={styles.modalHeader}>
-          {modalTab === 'menu' && roomId ? (
-                <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'center', flex: 1, gap: 12 }}>
-                  <Pressable 
-                    style={{ flexDirection: 'row', gap: 4 }}
-                    onPress={async () => {
-                      await Clipboard.setStringAsync(roomId);
-                      Alert.alert(t.copied, roomId);
-                    }}
-                  >
-                    {roomId.split('').map((char, index) => (
-                      <View key={index} style={{ backgroundColor: 'rgba(0,0,0,0.5)', borderWidth: 1, borderColor: 'rgba(255,255,255,0.2)', borderRadius: 6, width: 26, height: 36, justifyContent: 'center', alignItems: 'center' }}>
-                        <Text style={{ color: '#ccff00', fontSize: 18, fontWeight: '900', fontFamily: Platform.OS === 'ios' ? 'Courier New' : 'monospace' }}>{char}</Text>
-                      </View>
-                    ))}
-                  </Pressable>
-                  <Pressable onPress={() => setModalTab('shareMatch')} style={{ padding: 6, backgroundColor: 'rgba(0,212,255,0.15)', borderRadius: 8 }}>
-                    <Ionicons name="arrow-forward" size={22} color="#00d4ff" />
-                  </Pressable>
-                </View>
-              ) : (
-                // YENİ: Maç detayları sayfasında başlık gizlendi!
-                modalTab !== 'matchDetails' && (
-                  <Text style={[styles.modalTitle, { color: menuColors.text }]}>
-                    {modalTab === 'menu' ? t.menu : modalTab === 'personalization' ? t.personalization : modalTab === 'shareMatch' ? t.shareMatch : modalTab === 'remoteSettings' ? t.remoteSettings : t.recentMatches}
-                  </Text>
-                )
-              )}
-              {modalTab !== 'menu' && (
-                <Pressable style={styles.backButton} onPress={() => {
-                  if (modalTab === 'matchDetails' && selectedMatch) { setModalTab('history'); setSelectedMatch(null); }
-                  else if (modalTab === 'personalization' || modalTab === 'shareMatch' || modalTab === 'remoteSettings') { setModalTab('menu'); }
-                  else { setModalTab('menu'); }
-                }}>
-                  <Ionicons name="arrow-back" size={24} color={menuColors.text} />
+            {modalTab === 'remoteSettings' ? (
+              <View style={{ width: '100%', flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 4 }}>
+                <Pressable
+                  style={{ width: 44, height: 44, justifyContent: 'center', alignItems: 'center' }}
+                  onPress={handleDiscardRemoteSettings}
+                  accessibilityRole="button"
+                  accessibilityLabel={t.settingsModalBackDiscard}
+                >
+                  <Ionicons name="arrow-back" size={26} color={menuColors.text} />
                 </Pressable>
-              )}
-            </View>
+                <Text style={[styles.modalTitle, { flex: 1, textAlign: 'center', color: menuColors.text, fontSize: 16, marginHorizontal: 6 }]} numberOfLines={2}>
+                  {t.remoteSettings}
+                </Text>
+                <Pressable
+                  style={{ width: 44, height: 44, justifyContent: 'center', alignItems: 'center' }}
+                  onPress={handleSaveRemoteSettings}
+                  accessibilityRole="button"
+                  accessibilityLabel={t.settingsModalSave}
+                >
+                  <Ionicons name="checkmark-circle" size={30} color={menuColors.primary} />
+                </Pressable>
+              </View>
+            ) : (
+              <>
+                {modalTab === 'menu' && roomId ? (
+                  <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'center', flex: 1, gap: 12 }}>
+                    <Pressable
+                      style={{ flexDirection: 'row', gap: 4 }}
+                      onPress={async () => {
+                        await Clipboard.setStringAsync(roomId);
+                        Alert.alert(t.copied, roomId);
+                      }}
+                    >
+                      {roomId.split('').map((char, index) => (
+                        <View key={index} style={{ backgroundColor: 'rgba(0,0,0,0.5)', borderWidth: 1, borderColor: 'rgba(255,255,255,0.2)', borderRadius: 6, width: 26, height: 36, justifyContent: 'center', alignItems: 'center' }}>
+                          <Text style={{ color: '#ccff00', fontSize: 18, fontWeight: '900', fontFamily: Platform.OS === 'ios' ? 'Courier New' : 'monospace' }}>{char}</Text>
+                        </View>
+                      ))}
+                    </Pressable>
+                    <Pressable onPress={() => setModalTab('shareMatch')} style={{ padding: 6, backgroundColor: 'rgba(0,212,255,0.15)', borderRadius: 8 }}>
+                      <Ionicons name="arrow-forward" size={22} color="#00d4ff" />
+                    </Pressable>
+                  </View>
+                ) : (
+                  modalTab !== 'matchDetails' && (
+                    <Text style={[styles.modalTitle, { color: menuColors.text }]}>
+                      {modalTab === 'menu' ? t.menu : modalTab === 'personalization' ? t.personalization : modalTab === 'shareMatch' ? t.shareMatch : t.matchDetails}
+                    </Text>
+                  )
+                )}
+                {modalTab !== 'menu' && (
+                  <Pressable style={styles.backButton} onPress={() => {
+                    if (modalTab === 'personalization' || modalTab === 'shareMatch') { setModalTab('menu'); }
+                    else { setModalTab('menu'); }
+                  }}>
+                    <Ionicons name="arrow-back" size={24} color={menuColors.text} />
+                  </Pressable>
+                )}
+              </>
+            )}
+          </View>
 
             {modalTab === 'remoteSettings' && (
-              <ScrollView style={styles.menuScrollView} contentContainerStyle={styles.menuScrollContent}>
-                <View style={styles.scoreModeSection}>
-                  <Text style={[styles.modalLabel, { color: menuColors.text }]}>{t.remoteSettings}</Text>
-                  <View style={styles.scoreModeRow}>
-                    <Pressable style={[styles.scoreModeButton, { borderColor: menuColors.border, backgroundColor: menuColors.inputBg }, remoteControllerType === 'oneButton' && { borderColor: menuColors.primary, backgroundColor: menuColors.primary + '26' }, { flex: 1 }]} onPress={() => { Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light); setRemoteControllerType('oneButton'); }}>
-                      <Text style={[styles.scoreModeText, { color: menuColors.textMuted }, remoteControllerType === 'oneButton' && { color: menuColors.primary }]}>{t.oneButtonRemote}</Text>
-                    </Pressable>
-                    <Pressable style={[styles.scoreModeButton, { borderColor: menuColors.border, backgroundColor: menuColors.inputBg }, remoteControllerType === 'multiButton' && { borderColor: menuColors.primary, backgroundColor: menuColors.primary + '26' }, { flex: 1 }]} onPress={() => { Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light); setRemoteControllerType('multiButton'); }}>
-                      <Text style={[styles.scoreModeText, { color: menuColors.textMuted }, remoteControllerType === 'multiButton' && { color: menuColors.primary }]}>{t.multiButtonRemote}</Text>
-                    </Pressable>
-                    <Pressable style={[styles.scoreModeButton, { borderColor: menuColors.border, backgroundColor: menuColors.inputBg }, remoteControllerType === 'smartwatch' && { borderColor: menuColors.primary, backgroundColor: menuColors.primary + '26' }, { flex: 1 }]} onPress={() => { Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light); setRemoteControllerType('smartwatch'); }}>
-                      <Text style={[styles.scoreModeText, { color: menuColors.textMuted }, remoteControllerType === 'smartwatch' && { color: menuColors.primary }]}>{t.smartwatchRemote}</Text>
-                    </Pressable>
-                  </View>
-                </View>
-                {remoteControllerType === 'oneButton' && (
-                  <View style={styles.scoreModeSection}>
-                    <Text style={[styles.modalLabel, { color: menuColors.text }]}>{t.remoteMode}</Text>
-                    <View style={styles.scoreModeRow}>
-                      <Pressable style={[styles.scoreModeButton, { borderColor: menuColors.border, backgroundColor: menuColors.inputBg }, remoteMode === 'A' && { borderColor: menuColors.primary, backgroundColor: menuColors.primary + '26' }]} onPress={() => { Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light); setRemoteMode('A'); }}>
-                        <Text style={[styles.scoreModeText, { color: menuColors.textMuted }, remoteMode === 'A' && { color: menuColors.primary }]}>{t.modeA}</Text>
-                      </Pressable>
-                      <Pressable style={[styles.scoreModeButton, { borderColor: menuColors.border, backgroundColor: menuColors.inputBg }, remoteMode === 'B' && { borderColor: menuColors.primary, backgroundColor: menuColors.primary + '26' }]} onPress={() => { Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light); setRemoteMode('B'); }}>
-                        <Text style={[styles.scoreModeText, { color: menuColors.textMuted }, remoteMode === 'B' && { color: menuColors.primary }]}>{t.modeB}</Text>
-                      </Pressable>
+              <ScrollView
+                style={isPortrait ? { flex: 1, width: '100%', minHeight: 0 } : styles.menuScrollView}
+                contentContainerStyle={[styles.menuScrollContent, { paddingBottom: 32, flexGrow: isPortrait ? 1 : 0 }]}
+                keyboardShouldPersistTaps="handled"
+                showsVerticalScrollIndicator
+              >
+                {[
+                  { type: 'oneButton', label: t.remoteTypeOneButton, img: REMOTE_ONE_BTN_IMG, footer: <Text style={{ color: menuColors.textMuted, marginTop: 10, fontSize: 14 }}>{t.functionPoint}</Text> },
+                  { type: 'twoButton', label: t.remoteTypeTwoButton, img: REMOTE_TWO_BTN_IMG, footer: (
+                    <View style={{ marginTop: 10 }}>
+                      <Text style={{ color: menuColors.textMuted, fontSize: 14 }}>{t.functionRedPoint} · {t.functionBluePoint}</Text>
+                      <Text style={{ color: menuColors.textMuted, fontSize: 13, marginTop: 6 }}>{t.undoPatternDescription}</Text>
                     </View>
+                  ) },
+                  { type: 'multiButton', label: t.remoteTypeMultiButton, img: REMOTE_MULTI_BTN_IMG, footer: (
+                    <Text style={{ color: menuColors.textMuted, marginTop: 10, fontSize: 13 }}>
+                      ↑↓ {t.functionForward} / {t.functionBack} · ← {t.functionUndo} · → {t.functionForward}
+                    </Text>
+                  ) },
+                ].map((opt) => (
+                  <View key={opt.type} style={{ marginBottom: 24, borderWidth: 1, borderColor: menuColors.border, borderRadius: 12, padding: 12, backgroundColor: menuColors.inputBg }}>
+                    <Pressable
+                      style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}
+                      onPress={() => { Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light); setTempRemoteControllerType(opt.type); }}
+                    >
+                      <View style={{ width: 22, height: 22, borderRadius: 11, borderWidth: 2, borderColor: menuColors.primary, alignItems: 'center', justifyContent: 'center' }}>
+                        {tempRemoteControllerType === opt.type ? <View style={{ width: 12, height: 12, borderRadius: 6, backgroundColor: menuColors.primary }} /> : null}
+                      </View>
+                      <Text style={{ flex: 1, color: menuColors.text, fontSize: 16, fontWeight: '700' }}>{opt.label}</Text>
+                    </Pressable>
+                    <Image source={opt.img} style={{ width: '100%', height: 200, resizeMode: 'contain', marginTop: 14 }} />
+                    {opt.footer}
                   </View>
-                )}
-                {remoteControllerType === 'smartwatch' && (
-                  <Text style={{ color: menuColors.textMuted, fontSize: 13, marginTop: 12 }}>⏮ {t.blue} · ⏭ {t.red} · ⏯ {t.scoreUndone.split('.')[0]}</Text>
-                )}
+                ))}
               </ScrollView>
             )}
 
@@ -2460,7 +2957,11 @@ useEffect(() => {
             )}
 
             {modalTab === 'menu' && (
-              <ScrollView style={[styles.menuScrollView, isPortrait && { maxHeight: '100%', flex: 1 }]} contentContainerStyle={styles.menuScrollContent}>
+              <ScrollView
+                style={[styles.menuScrollView, isPortrait && { width: '100%', maxHeight: height * 0.78 }]}
+                contentContainerStyle={styles.menuScrollContent}
+                showsVerticalScrollIndicator
+              >
                 <View style={[styles.langRow, { flexDirection: 'row', alignItems: 'center', gap: 10, marginBottom: 16 }]}>
                   <LanguageFlagPicker
                     value={language}
@@ -2469,7 +2970,7 @@ useEffect(() => {
                     compact
                     style={{ borderColor: menuColors.border }}
                   />
-                  <Pressable onPress={() => { Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light); setTheme(theme === 'dark' ? 'light' : 'dark'); }} style={{ paddingVertical: 8, paddingHorizontal: 10, borderRadius: 8, borderWidth: 2, borderColor: menuColors.border }}>
+                  <Pressable onPress={() => { Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light); toggleTheme(); }} style={{ paddingVertical: 8, paddingHorizontal: 10, borderRadius: 8, borderWidth: 2, borderColor: menuColors.border }}>
                     <Text style={{ fontSize: 20 }}>{theme === 'dark' ? '☀️' : '🌙'}</Text>
                   </Pressable>
                 </View>
@@ -2485,19 +2986,21 @@ useEffect(() => {
                       <Switch value={isRemoteEnabled} onValueChange={(value) => { Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light); setIsRemoteEnabled(value); }} trackColor={{ false: menuColors.border, true: menuColors.primary }} thumbColor={theme === 'dark' ? '#ffffff' : '#f0f0f0'} />
                     </View>
                     {isRemoteEnabled && (
-                      <Pressable style={({ pressed }) => [styles.modalButton, styles.modalButtonNewMatch, pressed && styles.modalButtonPressed, { marginBottom: 16, borderColor: menuColors.primary, backgroundColor: menuColors.primary + '26' }]} onPress={() => { Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light); setModalTab('remoteSettings'); }}>
+                      <Pressable style={({ pressed }) => [styles.modalButton, styles.modalButtonNewMatch, pressed && styles.modalButtonPressed, { marginBottom: 16, borderColor: menuColors.primary, backgroundColor: menuColors.primary + '26' }]} onPress={() => {
+                        Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+                        setTempIsRemoteEnabled(isRemoteEnabled);
+                        setTempRemoteControllerType(remoteControllerType);
+                        setModalTab('remoteSettings');
+                      }}>
                         <Text style={[styles.modalButtonText, { color: menuColors.primary }]}>{t.remoteSettings}</Text>
                       </Pressable>
                     )}
                   </>
                 )}
 
-                <View style={styles.menuGrid}>
+                <View style={[styles.menuGrid, { justifyContent: 'center', gap: 12 }]}>
                   <Pressable style={({ pressed }) => [styles.menuGridButton, pressed && styles.modalButtonPressed, { justifyContent: 'center', backgroundColor: menuColors.inputBg, borderColor: menuColors.border }]} onPress={() => setModalTab('matchDetails')}>
                     <Ionicons name="list" size={32} color={menuColors.primary} />
-                  </Pressable>
-                  <Pressable style={({ pressed }) => [styles.menuGridButton, pressed && styles.modalButtonPressed, { justifyContent: 'center', backgroundColor: menuColors.inputBg, borderColor: menuColors.border }]} onPress={() => setModalTab('history')}>
-                    <Ionicons name="time" size={32} color={menuColors.primary} />
                   </Pressable>
                   <Pressable style={({ pressed }) => [styles.menuGridButton, pressed && styles.modalButtonPressed, { justifyContent: 'center', backgroundColor: menuColors.inputBg, borderColor: menuColors.border }]} onPress={() => {
                     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
@@ -2528,31 +3031,51 @@ useEffect(() => {
                       state.leftGames > 0 || state.rightGames > 0 || state.leftSets > 0 || state.rightSets > 0 ||
                       (state.pointLog && state.pointLog.length > 0)
                     );
-                    const doLeave = async () => {
+
+                    const doLeave = () => {
                       setMenuVisible(false);
-                      ScreenOrientation.unlockAsync().catch(() => {}); // YENİ: Lobiye dönerken yön kilidini serbest bırak
+                      ScreenOrientation.unlockAsync().catch(() => {});
+
                       if (hasOngoingMatch) {
-                        const incomplete = { ...state, endTime: null };
-                        setPastMatches((prev) => [incomplete, ...prev].slice(0, 20));
+                        const cur = stateRef.current;
+                        const participants = [...new Set([...(cur.participantUids || []), auth.currentUser?.uid].filter(Boolean))];
+                        const incomplete = {
+                          ...cur,
+                          endTime: null,
+                          lastUpdatedAt: Date.now(),
+                          status: 'active',
+                          participants,
+                        };
+                        mergePastMatchesIntoStorage((prev) => {
+                          const filtered = prev.filter((m) => !isSameStoredMatch(m, incomplete));
+                          return [incomplete, ...filtered];
+                        });
+                        if (auth.currentUser) {
+                          const docId = getMatchFirestoreDocId(incomplete);
+                          setDoc(doc(db, 'users', auth.currentUser.uid, 'matchHistory', docId), incomplete, { merge: true }).catch(() => {});
+                        }
                       }
                       if (mode === 'host' && roomId) {
-                        try { await deleteDoc(doc(db, 'matches', roomId)); } catch(e){}
+                        try {
+                          remove(ref(rtdb, `matches/${roomId}`)).catch(() => {});
+                        } catch (e) {}
                       }
+
                       setTimeout(() => {
-                        if (navigation.canGoBack()) {
-                          navigation.goBack();
-                        } else {
-                          navigation.navigate(auth.currentUser ? 'LobbyScreen' : 'LoginScreen');
-                        }
+                        navigation.reset({
+                          index: 0,
+                          routes: [{ name: auth.currentUser ? 'LobbyScreen' : 'LoginScreen' }],
+                        });
                       }, 300);
                     };
+
                     if (hasOngoingMatch) {
                       Alert.alert(
                         t.exitMatchConfirmTitle,
                         t.exitMatchConfirmMessage,
                         [
                           { text: t.cancel, style: 'cancel' },
-                          { text: t.confirm, onPress: doLeave }
+                          { text: t.confirm, style: 'destructive', onPress: doLeave }
                         ]
                       );
                     } else {
@@ -2660,7 +3183,7 @@ useEffect(() => {
             )}
 
 {modalTab === 'matchDetails' && (() => {
-              const m = selectedMatch || state;
+              const m = state;
               const blue2 = getPlayerDetails(m.players?.blue2); 
               const blue1 = getPlayerDetails(m.players?.blue1); 
               const red1 = getPlayerDetails(m.players?.red1);   
@@ -2715,18 +3238,30 @@ useEffect(() => {
 
                     {/* Ortadaki Karartma ve Skor */}
                     <View style={styles.dbScoreOverlay}>
-                      <Text style={styles.dbDurationText}>{t.duration}: {formatDuration(getSafeDuration(m, m === state))}</Text>
+                    <Text style={styles.dbDurationText}>V2 - {t.duration}: {formatDuration(getSafeDuration(m, true))}</Text>
                       <Text style={styles.dbSetsText}>{m.leftSets} <Text style={{color:'#666'}}>-</Text> {m.rightSets}</Text>
                       
                       {/* Set Skorları Alt Alta Renkli */}
                       <View style={styles.dbSetScoresRow}>
                         {matchDetailsData.map((set, idx) => (
-                          <View key={idx} style={{ flexDirection: 'row', alignItems: 'center' }}>
-                            <Text style={{ color: '#00d4ff', fontSize: 16, fontWeight: 'bold' }}>{set.leftGames}</Text>
-                            <Text style={{ color: '#fff', fontSize: 16, fontWeight: 'bold', marginHorizontal: 4 }}>-</Text>
-                            <Text style={{ color: '#ff3366', fontSize: 16, fontWeight: 'bold' }}>{set.rightGames}</Text>
+                          <React.Fragment key={idx}>
+                            <Pressable
+                              style={{ flexDirection: 'row', alignItems: 'center' }}
+                              onPress={() =>
+                                setSetInfoModal({
+                                  visible: true,
+                                  title: `${t.set} ${idx + 1}`,
+                                  leftGames: set.leftGames,
+                                  rightGames: set.rightGames,
+                                })
+                              }
+                            >
+                              <Text style={{ color: '#00d4ff', fontSize: 16, fontWeight: 'bold' }}>{set.leftGames}</Text>
+                              <Text style={{ color: '#fff', fontSize: 16, fontWeight: 'bold', marginHorizontal: 4 }}>-</Text>
+                              <Text style={{ color: '#ff3366', fontSize: 16, fontWeight: 'bold' }}>{set.rightGames}</Text>
+                            </Pressable>
                             {idx < matchDetailsData.length - 1 && <Text style={{ color: '#666', fontSize: 16, marginHorizontal: 8 }}>/</Text>}
-                          </View>
+                          </React.Fragment>
                         ))}
                       </View>
                     </View>
@@ -2741,19 +3276,29 @@ useEffect(() => {
 
                       return (
                         <View key={sIdx} style={styles.setCard}>
-                          <Pressable style={styles.setCardHeader} onPress={() => setExpandedSets(prev => ({ ...prev, [sIdx]: !prev[sIdx] }))}>
-                            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                          <View style={styles.setCardHeader}>
+                            <Pressable style={{ flex: 1, flexDirection: 'row', alignItems: 'center', gap: 8 }} onPress={() => setExpandedSets(prev => ({ ...prev, [sIdx]: !prev[sIdx] }))}>
                               <Ionicons name={expandedSets[sIdx] ? "chevron-up" : "chevron-down"} size={20} color={setWinnerColor} />
                               <Text style={[styles.setCardTitle, { color: setWinnerColor, fontSize: 16 }]}>{t.set} {sIdx + 1}</Text>
                               {(isBlueSetWinner || isRedSetWinner) && (<Ionicons name="flag" size={16} color={setWinnerColor} />)}
                               <Text style={styles.setDurationText}>({formatDuration((m.setStartTimes[sIdx + 1] || (m.matchWinner ? m.endTime : Date.now())) - m.setStartTimes[sIdx])})</Text>
-                            </View>
-                            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                            </Pressable>
+                            <Pressable
+                              style={{ flexDirection: 'row', alignItems: 'center', gap: 6, marginLeft: 8 }}
+                              onPress={() =>
+                                setSetInfoModal({
+                                  visible: true,
+                                  title: `${t.set} ${sIdx + 1}`,
+                                  leftGames: set.leftGames,
+                                  rightGames: set.rightGames,
+                                })
+                              }
+                            >
                               <Text style={{ color: '#00d4ff', fontSize: 16, fontWeight: '700' }}>{set.leftGames}</Text>
                               <Text style={{ color: '#ffffff', fontSize: 16, fontWeight: '700' }}>-</Text>
                               <Text style={{ color: '#ff3366', fontSize: 16, fontWeight: '700' }}>{set.rightGames}</Text>
-                            </View>
-                          </Pressable>
+                            </Pressable>
+                          </View>
 
                           {expandedSets[sIdx] && (
                             <View style={styles.gamesList}>
@@ -2913,110 +3458,32 @@ useEffect(() => {
               );
             })()}
 
-            {modalTab === 'history' && (
-              <ScrollView style={styles.logScrollView} contentContainerStyle={styles.logContent}>
-                {pastMatches.length === 0 ? (
-                  <Text style={[styles.noDataText, { color: menuColors.textMuted }]}>{t.noRecentMatches}</Text>
-                ) : (
-                  pastMatches.map((m, idx) => {
-                    const isIncomplete = !m.matchWinner;
-
-                    return (
-                    <View key={idx} style={[styles.historyCard, theme === 'light' ? { backgroundColor: menuColors.historyCardBg || '#f8f4ed', borderColor: menuColors.historyCardBorder || 'rgba(0,0,0,0.08)', borderWidth: 1 } : { backgroundColor: menuColors.inputBg, borderColor: menuColors.border, borderWidth: 1 }]}>
-                      <Pressable onPress={() => { setTimeout(() => { setSelectedMatch(m); setModalTab('matchDetails'); }, 50); }} style={{ flex: 1 }}>
-                          <View style={{ flexDirection: isPortrait ? 'column' : 'row', alignItems: isPortrait ? 'stretch' : 'center', justifyContent: 'space-between', gap: isPortrait ? 12 : 0 }}>
-                            <View style={[{ flex: isPortrait ? 0 : 1, alignItems: 'flex-start' }, isPortrait && { flexDirection: 'row', justifyContent: 'space-between', borderBottomWidth: 1, borderBottomColor: menuColors.border, paddingBottom: 8 }]}>
-                            <View>
-                              {isIncomplete && (
-                                <View style={{ flexDirection: 'row', alignItems: 'center', marginBottom: 4 }}>
-                                  <Ionicons name="time-outline" size={14} color="#ffa500" />
-                                  <Text style={{ color: '#ffa500', fontSize: 11, marginLeft: 4, fontWeight: '600' }}>{t.incompleteMatch}</Text>
-                                </View>
-                              )}
-                              <Text style={{ color: menuColors.textMuted, fontSize: 11, marginBottom: 2 }}>{formatDate(m.startTime)}</Text>
-                              {!isPortrait && <Text style={{ color: menuColors.textMuted, fontSize: 11 }}>{formatTime(m.startTime)}</Text>}
-                            </View>
-
-                            {isPortrait && (
-                              <View style={{ alignItems: 'flex-end' }}>
-                                <Text style={{ color: menuColors.textMuted, fontSize: 12, fontWeight: '600', marginBottom: 2 }}>{formatDuration(getSafeDuration(m, false))}</Text>
-                                {isIncomplete ? (
-                                  <View style={{ flexDirection: 'row', alignItems: 'center' }}>
-                                    <Text style={{ color: menuColors.primary, fontSize: 16, fontWeight: 'bold' }}>{m.leftGames}</Text>
-                                    <Text style={{ color: menuColors.text, fontSize: 16, fontWeight: 'bold', marginHorizontal: 4 }}>-</Text>
-                                    <Text style={{ color: menuColors.danger, fontSize: 16, fontWeight: 'bold' }}>{m.rightGames}</Text>
-                                  </View>
-                                ) : (
-                                  <Text style={[styles.historyCardResult, { color: m.matchWinner === 'blue' ? menuColors.primary : menuColors.danger, fontSize: 12 }]}>{getDisplayTeamName(m.matchWinner).toUpperCase()} {t.wins}</Text>
-                                )}
-                              </View>
-                            )}
-                          </View>
-
-                          <View style={{ flex: 2, alignItems: 'center', paddingVertical: isPortrait ? 8 : 0 }}>
-                            {renderSetScores(m)}
-                            <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'center', width: '100%' }}>
-                              <View style={{ flex: 1, alignItems: isPortrait ? 'center' : 'flex-end', paddingRight: isPortrait ? 0 : 10 }}>
-                                <Text style={{ color: menuColors.primary, fontWeight: 'bold', fontSize: 12 }} numberOfLines={1}>{m.players?.blue1}</Text>
-                                <Text style={{ color: menuColors.primary, fontWeight: 'bold', fontSize: 12 }} numberOfLines={1}>{m.players?.blue2}</Text>
-                              </View>
-                              <Text style={[styles.historyScoreText, { color: menuColors.text }, isPortrait && { marginHorizontal: 15 }]}>{m.leftSets} - {m.rightSets}</Text>
-                              <View style={{ flex: 1, alignItems: isPortrait ? 'center' : 'flex-start', paddingLeft: isPortrait ? 0 : 10 }}>
-                                <Text style={{ color: menuColors.danger, fontWeight: 'bold', fontSize: 12 }} numberOfLines={1}>{m.players?.red1}</Text>
-                                <Text style={{ color: menuColors.danger, fontWeight: 'bold', fontSize: 12 }} numberOfLines={1}>{m.players?.red2}</Text>
-                              </View>
-                            </View>
-                          </View>
-
-                          {!isPortrait && (
-                            <View style={{ flex: 1, alignItems: 'flex-end', justifyContent: 'center' }}>
-                              <Text style={{ color: menuColors.textMuted, fontSize: 13, fontWeight: '600', marginBottom: 4 }}>{formatDuration(getSafeDuration(m, false))}</Text>
-                              {isIncomplete ? (
-                                <View style={{ flexDirection: 'row', alignItems: 'center' }}>
-                                  <Text style={{ color: menuColors.primary, fontSize: 18, fontWeight: 'bold' }}>{m.leftGames}</Text>
-                                  <Text style={{ color: menuColors.text, fontSize: 18, fontWeight: 'bold', marginHorizontal: 4 }}>-</Text>
-                                  <Text style={{ color: menuColors.danger, fontSize: 18, fontWeight: 'bold' }}>{m.rightGames}</Text>
-                                </View>
-                              ) : (
-                                <Text style={[styles.historyCardResult, { color: m.matchWinner === 'blue' ? menuColors.primary : menuColors.danger, fontSize: 13 }]}>{getDisplayTeamName(m.matchWinner).toUpperCase()} {t.wins}</Text>
-                              )}
-                            </View>
-                          )}
-                        </View>
-                      </Pressable>
-                      {isIncomplete && mode !== 'viewer' && (
-                        <View style={{ flexDirection: 'row', gap: 8, marginTop: 10, paddingTop: 10, borderTopWidth: 1, borderTopColor: menuColors.border }}>
-                          <Pressable style={[styles.modalButton, { flex: 1, marginBottom: 0, paddingVertical: 8, borderColor: menuColors.primary, backgroundColor: menuColors.primary + '26' }]} onPress={() => {
-                            const hasOngoing = state.matchSetupComplete && !state.matchWinner && (state.leftGames > 0 || state.rightGames > 0 || state.leftSets > 0 || state.rightSets > 0 || (state.pointLog && state.pointLog.length > 0));
-                            if (hasOngoing) {
-                              const incomplete = { ...state, endTime: null };
-                              setPastMatches((prev) => [incomplete, ...prev].slice(0, 20));
-                            }
-                            const now = Date.now();
-                            setState({ ...m, isMatchActive: true, matchSetupComplete: true, startTime: now, setStartTimes: [now, ...(m.setStartTimes && m.setStartTimes.length ? m.setStartTimes.slice(1) : [])] });
-                            setModalTab('menu');
-                            setMenuVisible(false);
-                          }}>
-                            <Text style={[styles.modalButtonText, { color: menuColors.primary, fontSize: 13 }]}>{t.continueMatch}</Text>
-                          </Pressable>
-                          <Pressable style={[styles.modalButton, { flex: 1, marginBottom: 0, paddingVertical: 8, borderColor: menuColors.danger, backgroundColor: menuColors.danger + '26' }]} onPress={() => {
-                            Alert.alert(t.deleteMatch, '', [
-                              { text: t.cancel, style: 'cancel' },
-                              { text: t.delete, style: 'destructive', onPress: () => setPastMatches((prev) => prev.filter((_, i) => i !== idx)) }
-                            ]);
-                          }}>
-                            <Text style={[styles.modalButtonText, { color: menuColors.danger, fontSize: 13 }]}>{t.deleteMatch}</Text>
-                          </Pressable>
-                        </View>
-                      )}
-                    </View>
-                    );
-                  })
-                )}
-              </ScrollView>
-            )}
           </View>
         </View>
+      </Modal>
+
+      <Modal
+        visible={!!setInfoModal?.visible}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setSetInfoModal(null)}
+      >
+        <Pressable style={styles.setInfoModalOverlay} onPress={() => setSetInfoModal(null)}>
+          <Pressable style={styles.setInfoModalCard} onPress={() => {}}>
+            <Text style={styles.setInfoModalTitle}>{setInfoModal?.title}</Text>
+            <View style={styles.setInfoModalGamesRow}>
+              <Text style={[styles.setInfoModalGamesBig, { color: '#00d4ff' }]}>{setInfoModal?.leftGames}</Text>
+              <Text style={styles.setInfoModalGamesDash}> - </Text>
+              <Text style={[styles.setInfoModalGamesBig, { color: '#ff3366' }]}>{setInfoModal?.rightGames}</Text>
+            </View>
+            <Pressable
+              style={({ pressed }) => [styles.setInfoModalCloseBtn, pressed && { opacity: 0.85 }]}
+              onPress={() => setSetInfoModal(null)}
+            >
+              <Text style={styles.setInfoModalCloseText}>{t.close}</Text>
+            </Pressable>
+          </Pressable>
+        </Pressable>
       </Modal>
     </View>
   );
@@ -3045,6 +3512,64 @@ const styles = StyleSheet.create({
   neonRedOuterBorder: { position: 'absolute', left: 0, right: 0, color: '#800000', textShadowColor: '#800000', textShadowOffset: { width: 0, height: 0 }, textShadowRadius: 2, transform: [{ scale: 1.09 }] },
   neonForeground: { color: '#ffffff', textShadowColor: '#ffffff', textShadowOffset: { width: 0, height: 0 }, textShadowRadius: 4 },
   centralGamesRow: { position: 'absolute', left: 0, right: 0, top: 0, flexDirection: 'row', alignItems: 'center', paddingTop: 16, paddingHorizontal: 0, zIndex: 10 },
+  completedSetsStrip: {
+    position: 'absolute',
+    left: 0,
+    right: 0,
+    bottom: 88,
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    justifyContent: 'center',
+    alignItems: 'center',
+    gap: 10,
+    zIndex: 10,
+    paddingHorizontal: 12,
+  },
+  completedSetChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: 'rgba(0,0,0,0.5)',
+    paddingVertical: 8,
+    paddingHorizontal: 14,
+    borderRadius: 20,
+    borderWidth: 1,
+    borderColor: 'rgba(255,255,255,0.18)',
+  },
+  completedSetChipTextBlue: { color: '#00d4ff', fontSize: 15, fontWeight: '800' },
+  completedSetChipDash: { color: 'rgba(255,255,255,0.75)', marginHorizontal: 6, fontWeight: '700', fontSize: 15 },
+  completedSetChipTextRed: { color: '#ff3366', fontSize: 15, fontWeight: '800' },
+  setInfoModalOverlay: {
+    flex: 1,
+    backgroundColor: 'rgba(0,0,0,0.8)',
+    justifyContent: 'center',
+    alignItems: 'center',
+    padding: 24,
+  },
+  setInfoModalCard: {
+    width: '100%',
+    maxWidth: 340,
+    backgroundColor: '#111',
+    borderRadius: 16,
+    paddingVertical: 28,
+    paddingHorizontal: 24,
+    borderWidth: 1,
+    borderColor: '#333',
+    alignItems: 'center',
+  },
+  setInfoModalTitle: { fontSize: 18, fontWeight: '800', color: '#ffffff', marginBottom: 20, letterSpacing: 0.6, textAlign: 'center' },
+  setInfoModalGamesRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', marginTop: 8, flexWrap: 'wrap' },
+  setInfoModalGamesBig: { fontSize: 60, fontWeight: '900', lineHeight: 68 },
+  setInfoModalGamesDash: { fontSize: 44, fontWeight: '800', color: 'rgba(255,255,255,0.55)' },
+  setInfoModalCloseBtn: {
+    marginTop: 26,
+    paddingVertical: 14,
+    paddingHorizontal: 44,
+    borderRadius: 14,
+    backgroundColor: 'rgba(0, 212, 255, 0.18)',
+    borderWidth: 2,
+    borderColor: '#00d4ff',
+  },
+  setInfoModalCloseText: { color: '#00d4ff', fontSize: 16, fontWeight: '800', letterSpacing: 0.5 },
   centralSetsRow: { position: 'absolute', left: 0, right: 0, bottom: 0, flexDirection: 'row', alignItems: 'center', paddingBottom: 16, paddingHorizontal: 0, zIndex: 10 },
   centralHalf: { flex: 1, flexDirection: 'row', alignItems: 'center' },
   centralHalfLeft: { justifyContent: 'flex-end', marginRight: 12 },
@@ -3053,8 +3578,11 @@ const styles = StyleSheet.create({
   celebrationTitle: { fontSize: 48, fontWeight: '800', color: '#ffffff', textShadowColor: '#ffffff', textShadowOffset: { width: 0, height: 0 }, textShadowRadius: 20, marginBottom: 12 },
   celebrationHint: { fontSize: 16, color: 'rgba(255,255,255,0.7)' },
   modalOverlay: { flex: 1, backgroundColor: 'rgba(0,0,0,0.85)', justifyContent: 'center', alignItems: 'center', padding: 24 },
+  /** Alt menüler (kumanda ayarları vb.) dikey modda tam ekran dolsun */
+  modalOverlayFullscreenPortrait: { justifyContent: 'flex-start', alignItems: 'stretch', padding: 0 },
   modalContent: { width: '100%', maxWidth: 280, alignItems: 'center', backgroundColor: '#111', borderRadius: 24, padding: 16 },
-  modalContentFullscreen: { width: '100%', maxWidth: '100%', height: '100%', maxHeight: '100%', borderRadius: 0, padding: 24, paddingTop: 30 },
+  modalContentFullscreen: { width: '100%', maxWidth: '100%', flex: 1, minHeight: 0, borderRadius: 0, padding: 24, paddingTop: 30 },
+  modalContentPortraitFill: { alignSelf: 'stretch', width: '100%' },
   modalHeader: { width: '100%', flexDirection: 'row', alignItems: 'center', justifyContent: 'center', marginBottom: 16 },
   backButton: { position: 'absolute', left: 0 },
   modalTitle: { fontSize: 20, fontWeight: '700', color: '#ffffff', letterSpacing: 1 },

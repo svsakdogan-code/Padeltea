@@ -1,7 +1,9 @@
 {
+  "firestore": {
+    "indexes": "firestore.indexes.json"
+  },
   "functions": [
     {
-      "source": "functions",
       "codebase": "default",
       "disallowLegacyRuntimeConfig": true,
       "ignore": [
@@ -10,7 +12,8 @@
         "firebase-debug.log",
         "firebase-debug.*.log",
         "*.local"
-      ]
+      ],
+      "source": "functions"
     }
   ]
 }
