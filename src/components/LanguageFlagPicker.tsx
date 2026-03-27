@@ -1,24 +1,55 @@
-// Reusable language picker: combobox with country flags (SAV-39)
+// components/LanguageFlagPicker.tsx
 import React, { useState } from 'react';
-import { View, Text, Pressable, Modal, StyleSheet } from 'react-native';
+import { View, Text, Pressable, Modal, StyleSheet, StyleProp, ViewStyle } from 'react-native';
+// Not: ThemeContext henüz TS'ye geçmediği için şimdilik olduğu gibi bırakıyoruz
 import { useTheme, themeColors } from '../context/ThemeContext';
 
-const LANGUAGE_OPTIONS = [
+// 1. İzin verilen dillerin kesin listesi (Literal Type)
+export type LanguageCode = 'en' | 'es' | 'tr';
+
+// 2. Dil objesinin iskeleti
+export interface LanguageOption {
+  code: LanguageCode;
+  flag: string;
+  labelEn: string;
+  labelEs: string;
+  labelTr: string;
+}
+
+// 3. Bileşenin dışarıdan alacağı özellikler (Props)
+export interface LanguageFlagPickerProps {
+  value: LanguageCode;
+  onSelect: (code: LanguageCode) => void;
+  currentLang?: LanguageCode;
+  compact?: boolean;
+  style?: StyleProp<ViewStyle>; // React Native'in kendi stil tipini kullanıyoruz
+}
+
+const LANGUAGE_OPTIONS: LanguageOption[] = [
   { code: 'en', flag: '🇬🇧', labelEn: 'English', labelEs: 'English', labelTr: 'English' },
   { code: 'es', flag: '🇪🇸', labelEn: 'Español', labelEs: 'Español', labelTr: 'Español' },
   { code: 'tr', flag: '🇹🇷', labelEn: 'Türkçe', labelEs: 'Türkçe', labelTr: 'Türkçe' },
 ];
 
-function getLabel(opt, currentLang) {
+function getLabel(opt: LanguageOption, currentLang: LanguageCode): string {
   if (currentLang === 'tr') return opt.labelTr;
   if (currentLang === 'es') return opt.labelEs;
   return opt.labelEn;
 }
 
-export default function LanguageFlagPicker({ value, onSelect, currentLang = value, compact = false, style }) {
-  const [open, setOpen] = useState(false);
+export default function LanguageFlagPicker({
+  value,
+  onSelect,
+  currentLang = value,
+  compact = false,
+  style
+}: LanguageFlagPickerProps) {
+  const [open, setOpen] = useState<boolean>(false);
+
+  // themeColors ve useTheme henüz any (TS'ye geçmediği için)
   const theme = useTheme();
-  const colors = themeColors[theme];
+  const colors = themeColors[theme as keyof typeof themeColors] || themeColors.dark;
+
   const current = LANGUAGE_OPTIONS.find((o) => o.code === value) || LANGUAGE_OPTIONS[0];
 
   return (
@@ -45,14 +76,21 @@ export default function LanguageFlagPicker({ value, onSelect, currentLang = valu
             {LANGUAGE_OPTIONS.map((opt) => (
               <Pressable
                 key={opt.code}
-                style={[styles.option, value === opt.code && [styles.optionSelected, { backgroundColor: colors.primary + '26', borderLeftColor: colors.primary }]]}
+                style={[
+                  styles.option,
+                  value === opt.code && [styles.optionSelected, { backgroundColor: colors.primary + '26', borderLeftColor: colors.primary }]
+                ]}
                 onPress={() => {
                   onSelect(opt.code);
                   setOpen(false);
                 }}
               >
                 <Text style={styles.optionFlag}>{opt.flag}</Text>
-                <Text style={[styles.optionLabel, { color: colors.textMuted }, value === opt.code && { color: colors.primary, fontWeight: '700' }]}>
+                <Text style={[
+                  styles.optionLabel,
+                  { color: colors.textMuted },
+                  value === opt.code && { color: colors.primary, fontWeight: '700' }
+                ]}>
                   {getLabel(opt, currentLang)}
                 </Text>
               </Pressable>

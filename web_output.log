@@ -1,0 +1,24 @@
+
+> padel-scoreboard@1.0.0 web
+> expo start --web
+
+Starting project at /app
+Starting Metro Bundler
+Waiting on http://localhost:8081
+Logs for your project will appear below.
+Web ./index.js ░░░░░░░░░░░░░░░░  0.0% (0/1)
+Web ./index.js ▓▓▓▓▓▓▓▓▓░░░░░░░ 60.0% ( 89/164)
+Web ./index.js ▓▓▓▓▓▓▓▓▓░░░░░░░ 60.0% (236/414)
+Web ./index.js ▓▓▓▓▓▓▓▓▓░░░░░░░ 60.0% (388/567)
+Web ./index.js ▓▓▓▓▓▓▓▓▓▓▓▓▓░░░ 85.0% (686/750)
+Web Bundled 15404ms index.js (848 modules)
+ LOG  [web] Logs will appear in the browser console
+Web ./index.js ░░░░░░░░░░░░░░░░  0.0% (0/1)
+Web Bundled 74ms index.js (1 module)
+ LOG  [web] Logs will appear in the browser console
+Web ./index.js ░░░░░░░░░░░░░░░░  0.0% (0/1)
+Web Bundled 64ms index.js (1 module)
+ LOG  [web] Logs will appear in the browser console
+Web ./index.js ░░░░░░░░░░░░░░░░  0.0% (0/1)
+Web Bundled 77ms index.js (1 module)
+ LOG  [web] Logs will appear in the browser console

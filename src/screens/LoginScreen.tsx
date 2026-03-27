@@ -1,11 +1,25 @@
-// src/screens/LoginScreen.js
+// src/screens/LoginScreen.tsx
 import React, { useState, useEffect } from 'react';
-import { View, Text, TextInput, Pressable, StyleSheet, Alert, ActivityIndicator, KeyboardAvoidingView, Platform, ScrollView, Switch, StatusBar } from 'react-native';
+import {
+  View,
+  Text,
+  TextInput,
+  Pressable,
+  StyleSheet,
+  Alert,
+  ActivityIndicator,
+  KeyboardAvoidingView,
+  Platform,
+  ScrollView,
+  Switch,
+  StatusBar
+} from 'react-native';
 import { signInWithEmailAndPassword } from 'firebase/auth';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { auth } from '../services/firebase';
 import * as ScreenOrientation from 'expo-screen-orientation';
-import LanguageFlagPicker from '../components/LanguageFlagPicker';
+import LanguageFlagPicker, { LanguageCode } from '../components/LanguageFlagPicker';
+// @ts-ignore
 import { useTheme, useThemeSetter, themeColors } from '../context/ThemeContext';
 
 const i18n = {
@@ -29,23 +43,26 @@ const i18n = {
   }
 };
 
-export default function LoginScreen({ navigation }) {
-  const [email, setEmail] = useState('');
-  const [password, setPassword] = useState('');
-  const [loading, setLoading] = useState(false);
-  const [language, setLanguage] = useState('tr'); 
-  const [rememberMe, setRememberMe] = useState(true);
+export interface LoginScreenProps {
+  navigation: any; // React Navigation tipi gelene kadar any
+}
 
-  const t = i18n[language];
+export default function LoginScreen({ navigation }: LoginScreenProps) {
+  const [email, setEmail] = useState<string>('');
+  const [password, setPassword] = useState<string>('');
+  const [loading, setLoading] = useState<boolean>(false);
+  const [language, setLanguage] = useState<LanguageCode>('tr');
+  const [rememberMe, setRememberMe] = useState<boolean>(true);
+
+  const t = i18n[language] || i18n.en;
   const theme = useTheme();
-  const setTheme = useThemeSetter();
-  const colors = themeColors[theme];
+  const setTheme = useThemeSetter() as any;
+  const colors = themeColors[theme] || themeColors.dark;
 
   useEffect(() => {
     ScreenOrientation.unlockAsync().catch(() => {});
   }, []);
 
-  // Açılışta kaydedilmiş e-posta ve seçili dili yükle (Lobby/Match ile uyumlu)
   useEffect(() => {
     const loadSaved = async () => {
       const savedEmail = await AsyncStorage.getItem('savedEmail');
@@ -53,7 +70,7 @@ export default function LoginScreen({ navigation }) {
         setEmail(savedEmail);
         setRememberMe(true);
       }
-      const savedLang = await AsyncStorage.getItem('@padel_language');
+      const savedLang = await AsyncStorage.getItem('@padel_language') as LanguageCode;
       if (savedLang && ['en', 'es', 'tr'].includes(savedLang)) setLanguage(savedLang);
     };
     loadSaved();
@@ -63,13 +80,11 @@ export default function LoginScreen({ navigation }) {
     if (!email || !password) return Alert.alert(t.error, t.fillFields);
     setLoading(true);
     try {
-      // Beni hatırla seçiliyse e-postayı telefona kaydet
       if (rememberMe) {
         await AsyncStorage.setItem('savedEmail', email);
       } else {
         await AsyncStorage.removeItem('savedEmail');
       }
-
       await signInWithEmailAndPassword(auth, email, password);
     } catch (error) {
       Alert.alert(t.loginFailed, t.invalidCreds);
@@ -175,4 +190,4 @@ const styles = StyleSheet.create({
   orText: { color: '#666', marginHorizontal: 10, fontSize: 12, fontWeight: 'bold' },
   guestButton: { width: '100%', backgroundColor: 'transparent', padding: 16, borderRadius: 12, alignItems: 'center', borderWidth: 2, borderColor: 'rgba(255,255,255,0.2)' },
   guestButtonText: { color: '#fff', fontSize: 15, fontWeight: '600' }
-}); 
+});

@@ -1,4 +1,4 @@
-// components/AnimatedSplash.js
+// components/AnimatedSplash.tsx
 import React, { useEffect, useRef } from 'react';
 import { View, Animated, StyleSheet, Dimensions, Easing, Text, Image, TouchableOpacity } from 'react-native';
 
@@ -9,7 +9,13 @@ const racketRightImg = require('../../assets/splash-parts/racket-right.png');
 const ballImg = require('../../assets/splash-parts/ball.png');
 const fieldBgImg = require('../../assets/splash-parts/field.png');
 
-const getRandomBouncePoint = () => {
+// Koordinatlar için küçük bir sözlük (Interface)
+interface Coordinate {
+  x: number;
+  y: number;
+}
+
+const getRandomBouncePoint = (): Coordinate => {
   const minX = -80; const maxX = 80;
   const minY = -120; const maxY = 120;
   return {
@@ -18,22 +24,27 @@ const getRandomBouncePoint = () => {
   };
 };
 
-// Görseldeki numaralara göre koordinat rotaları (Merkezden uzaklıklar)
-const leftPositions = [
-  { x: -160, y: -100 }, // 1: Sol Üst
-  { x: -70,  y: 100 },  // 2: Orta Alt
-  { x: -160, y: 100 },  // 3: Sol Alt
-  { x: -70,  y: -100 }, // 4: Orta Üst
+const leftPositions: Coordinate[] = [
+  { x: -160, y: -100 },
+  { x: -70,  y: 100 },
+  { x: -160, y: 100 },
+  { x: -70,  y: -100 },
 ];
 
-const rightPositions = [
-  { x: 160, y: 100 },   // 1: Sağ Alt
-  { x: 70,  y: -100 },  // 2: Orta Üst
-  { x: 70,  y: 100 },   // 3: Orta Alt
-  { x: 160, y: -100 },  // 4: Sağ Üst
+const rightPositions: Coordinate[] = [
+  { x: 160, y: 100 },
+  { x: 70,  y: -100 },
+  { x: 70,  y: 100 },
+  { x: 160, y: -100 },
 ];
 
-const AnimatedSplash = ({ onAnimationFinish, onHit }) => {
+// Bileşenin dışarıdan alacağı özellikleri (Propları) tanımlıyoruz
+interface AnimatedSplashProps {
+  onAnimationFinish?: () => void;
+  onHit?: () => void;
+}
+
+const AnimatedSplash: React.FC<AnimatedSplashProps> = ({ onAnimationFinish, onHit }) => {
   const racketLeftPos = useRef(new Animated.ValueXY({ x: 0, y: 0 })).current;
   const racketRightPos = useRef(new Animated.ValueXY({ x: 0, y: 0 })).current;
   
@@ -49,9 +60,9 @@ const AnimatedSplash = ({ onAnimationFinish, onHit }) => {
   const racketLeftSpin = useRef(new Animated.Value(0)).current;
   const racketRightSpin = useRef(new Animated.Value(0)).current;
 
-  // Geç butonu: timeout'ları temizleyip onFinish tetiklemek için ref
-  const timeoutsRef = useRef([]);
-  const skippedRef = useRef(false);
+  // TypeScript'e bu dizinin sadece 'Timeout' ID'leri tutacağını söylüyoruz
+  const timeoutsRef = useRef<NodeJS.Timeout[]>([]);
+  const skippedRef = useRef<boolean>(false);
 
   const handleSkip = () => {
     if (skippedRef.current) return;
@@ -68,7 +79,7 @@ const AnimatedSplash = ({ onAnimationFinish, onHit }) => {
     
     timeoutsRef.current = [];
 
-    const createShake = (shakeAnim) => Animated.sequence([
+    const createShake = (shakeAnim: Animated.Value) => Animated.sequence([
       Animated.timing(shakeAnim, { toValue: 1, duration: 30, useNativeDriver: true }),
       Animated.timing(shakeAnim, { toValue: -1, duration: 30, useNativeDriver: true }),
       Animated.timing(shakeAnim, { toValue: 1, duration: 30, useNativeDriver: true }),
@@ -76,7 +87,7 @@ const AnimatedSplash = ({ onAnimationFinish, onHit }) => {
       Animated.timing(shakeAnim, { toValue: 0, duration: 30, useNativeDriver: true }),
     ]);
 
-    let bouncingBallSequence = [];
+    let bouncingBallSequence: Animated.CompositeAnimation[] = [];
     
     let leftIndex = 0;
     let rightIndex = 0;
@@ -84,7 +95,7 @@ const AnimatedSplash = ({ onAnimationFinish, onHit }) => {
     for (let i = 0; i < totalHits; i++) {
       const isGoingLeft = i % 2 === 0; 
       
-      let target, shakeAnimTarget, currentRacketPos;
+      let target: Coordinate, shakeAnimTarget: Animated.Value, currentRacketPos: Animated.ValueXY;
 
       if (isGoingLeft) {
         target = leftPositions[leftIndex % 4];
@@ -106,17 +117,12 @@ const AnimatedSplash = ({ onAnimationFinish, onHit }) => {
         Animated.timing(currentRacketPos.y, { toValue: target.y, duration: bounceDuration * 2, useNativeDriver: true, easing: Easing.inOut(Easing.ease) }),
       ]);
 
-      // ----- KESİN ÇÖZÜM: SES ZAMANLAYICISI -----
-      // Animasyon açılışı 1500ms sürüyor. 
-      // Her bir vuruş döngüsü tam 1300ms sürüyor (700ms zıplama + 450ms gidiş + 150ms titreme).
-      // Vuruş tam olarak zıplama ve gidiş bittikten sonra (700+450 = 1150. milisaniyede) gerçekleşiyor.
       const exactHitTime = 1500 + (i * 1300) + 1150; 
       
       const timer = setTimeout(() => {
         if (onHit) onHit();
       }, exactHitTime);
       timeoutsRef.current.push(timer);
-      // ------------------------------------------
 
       const singleHitSequence = Animated.sequence([
         Animated.parallel([
@@ -132,12 +138,10 @@ const AnimatedSplash = ({ onAnimationFinish, onHit }) => {
               ]),
             ])
         ]),
-        // Top raketin yeni hedefine vurur
         Animated.parallel([
             Animated.timing(ballAnimX, { toValue: target.x, duration: hitDuration, useNativeDriver: true, easing: Easing.out(Easing.cubic) }),
             Animated.timing(ballAnimY, { toValue: target.y, duration: hitDuration, useNativeDriver: true, easing: Easing.out(Easing.cubic) }),
         ]),
-        // Vuruş anında raket titrer (Ses yukarıdaki setTimeout ile bu anda çıkacak)
         createShake(shakeAnimTarget)
       ]);
       
@@ -145,7 +149,6 @@ const AnimatedSplash = ({ onAnimationFinish, onHit }) => {
     }
 
     Animated.sequence([
-      // FAZ 1: AÇILMA
       Animated.parallel([
         Animated.timing(racketLeftPos.x, { toValue: leftPositions[0].x, duration: 1500, useNativeDriver: true, easing: Easing.out(Easing.back(1.5)) }),
         Animated.timing(racketLeftPos.y, { toValue: leftPositions[0].y, duration: 1500, useNativeDriver: true, easing: Easing.out(Easing.back(1.5)) }),
@@ -154,17 +157,11 @@ const AnimatedSplash = ({ onAnimationFinish, onHit }) => {
         Animated.timing(racketLeftAnim, { toValue: 1, duration: 1500, useNativeDriver: true }),
         Animated.timing(racketRightAnim, { toValue: 1, duration: 1500, useNativeDriver: true }),
       ]),
-
-      // FAZ 2: RASTGELE ZIPLAYAN VE POZİSYON DEĞİŞTİREN RAKETLER
       Animated.sequence(bouncingBallSequence),
-
-      // FAZ 3: TOP ORTAYA DÖNER
       Animated.parallel([
           Animated.timing(ballAnimX, { toValue: 0, duration: 600, useNativeDriver: true }),
           Animated.timing(ballAnimY, { toValue: 0, duration: 600, useNativeDriver: true }),
       ]),
-
-      // FAZ 4: DÖNE DÖNE KAPANMA
       Animated.parallel([
         Animated.timing(racketLeftPos.x, { toValue: 0, duration: 1200, useNativeDriver: true, easing: Easing.inOut(Easing.cubic) }),
         Animated.timing(racketLeftPos.y, { toValue: 0, duration: 1200, useNativeDriver: true, easing: Easing.inOut(Easing.cubic) }),
@@ -173,24 +170,22 @@ const AnimatedSplash = ({ onAnimationFinish, onHit }) => {
         Animated.timing(racketLeftSpin, { toValue: 1, duration: 1200, useNativeDriver: true, easing: Easing.inOut(Easing.cubic) }),
         Animated.timing(racketRightSpin, { toValue: 1, duration: 1200, useNativeDriver: true, easing: Easing.inOut(Easing.cubic) }),
       ]),
-
-      // FAZ 5: BEKLE VE GİZLE
       Animated.delay(400),
       Animated.timing(containerOpacity, {
         toValue: 0, duration: 500, useNativeDriver: true,
       }),
     ]).start(() => {
+      if (skippedRef.current) return;
       if (onAnimationFinish) onAnimationFinish();
     });
 
-    // Temizlik: Eğer kullanıcı animasyon bitmeden uygulamayı kapatırsa sesleri durdur
     return () => {
       timeoutsRef.current.forEach(clearTimeout);
       timeoutsRef.current = [];
     };
   }, []);
 
-  const leftRacketStyle = {
+  const leftRacketStyle: any = {
     transform: [
       { translateX: racketLeftPos.x }, 
       { translateY: racketLeftPos.y }, 
@@ -200,7 +195,7 @@ const AnimatedSplash = ({ onAnimationFinish, onHit }) => {
     ],
   };
 
-  const rightRacketStyle = {
+  const rightRacketStyle: any = {
     transform: [
       { translateX: racketRightPos.x }, 
       { translateY: racketRightPos.y }, 
@@ -210,7 +205,7 @@ const AnimatedSplash = ({ onAnimationFinish, onHit }) => {
     ],
   };
 
-  const ballStyle = {
+  const ballStyle: any = {
     transform: [{ translateX: ballAnimX }, { translateY: ballAnimY }],
   };
 

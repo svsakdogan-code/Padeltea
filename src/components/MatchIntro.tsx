@@ -1,20 +1,23 @@
-import React, { useState, useEffect, useRef } from 'react';
-import { View, Text, StyleSheet, Animated, Dimensions, Image, Pressable, Modal, ScrollView } from 'react-native';
+import React, { useState, useEffect, useRef, useMemo } from 'react';
+import { View, Text, StyleSheet, Animated, Dimensions, Image, Pressable, Modal, ScrollView, ImageSourcePropType } from 'react-native';
 import * as Speech from 'expo-speech'; 
 import * as Haptics from 'expo-haptics';
 import { Audio } from 'expo-av'; 
+// @ts-ignore
 import { Ionicons } from '@expo/vector-icons';
+import { getLevelBadgeTheme } from './UserDetailModal';
+// @ts-ignore
+import { LEVEL_ASSESSMENT_I18N } from '../i18n/levelAssessment';
 
 const { width, height } = Dimensions.get('window');
 
-// DÜZELTME: "takımı!" ifadesi dillere göre ayrıldı ve düzeltildi
-const INTRO_TEXTS = {
-  tr: { intro1: "İşte başlayacak büyük mücadelenin oyuncuları!", intro2: "Karşınızda ", opponents: "Rakipleri ", teamSuffix: " takımı!", from: " temsilcisi " },
-  en: { intro1: "Here are the players of the great struggle about to begin!", intro2: "Introducing team ", opponents: "Their opponents, team ", teamSuffix: "!", from: " representing " },
-  es: { intro1: "¡Aquí están los jugadores del gran duelo que está por comenzar!", intro2: "Presentando al equipo ", opponents: "Sus oponentes, el equipo ", teamSuffix: "!", from: " representando a " }
+const INTRO_TEXTS: Record<string, any> = {
+  tr: { skip: 'Geç', intro1: "İşte başlayacak büyük mücadelenin oyuncuları!", intro2: "Karşınızda ", opponents: "Rakipleri ", teamSuffix: " takımı!", from: " temsilcisi " },
+  en: { skip: 'Skip', intro1: "Here are the players of the great struggle about to begin!", intro2: "Introducing team ", opponents: "Their opponents, team ", teamSuffix: "!", from: " representing " },
+  es: { skip: 'Saltar', intro1: "¡Aquí están los jugadores del gran duelo que está por comenzar!", intro2: "Presentando al equipo ", opponents: "Sus oponentes, el equipo ", teamSuffix: "!", from: " representando a " }
 };
 
-const HYPE_PHRASES = {
+const HYPE_PHRASES: Record<string, string[]> = {
   tr: [
     "Kortun tozunu attırmaya geliyor", "Rakiplerinin korkulu rüyası", "Padelin yeni efsanesi", "Bileği bükülmez savaşçı", "Raketini kılıç gibi savuran", 
     "İşte kortların gerçek patronu", "Hızına kimse yetişemez", "Duvarları delen şutların sahibi", "Sahaya şov yapmaya çıkmış olan", "Smaçlarıyla yeri göğü inleten", 
@@ -41,23 +44,56 @@ const HYPE_PHRASES = {
   ]
 };
 
-const SPEECH_CODES = { tr: 'tr-TR', en: 'en-US', es: 'es-ES' };
+const SPEECH_CODES: Record<string, string> = { tr: 'tr-TR', en: 'en-US', es: 'es-ES' };
 
-const DETAIL_LABELS = {
+const DETAIL_LABELS: Record<string, any> = {
   tr: { fullName: 'Ad Soyad', username: 'Kullanıcı Adı', ranking: 'Sıralama', matchesPlayed: 'Oynanan Maç', wins: 'Galibiyet', winPct: 'Kazanma %' },
   en: { fullName: 'Full Name', username: 'Username', ranking: 'Ranking', matchesPlayed: 'Matches Played', wins: 'Wins', winPct: 'Win %' },
   es: { fullName: 'Nombre completo', username: 'Usuario', ranking: 'Ranking', matchesPlayed: 'Partidos jugados', wins: 'Victorias', winPct: '% victorias' }
 };
 
-export default function MatchIntro({ teamLeft, teamRight, teamLeftName, teamRightName, language = 'tr', isFunnyMode = false, onIntroFinish, onIntroCancel }) {
-  const t = INTRO_TEXTS[language];
+export interface IntroPlayer {
+  name?: string;
+  displayName?: string;
+  countryName?: string;
+  flag?: string;
+  age?: string | number;
+  avatar?: ImageSourcePropType;
+  padelLevel?: number | string;
+  totalMatches?: number;
+  wins?: number;
+}
+
+export interface MatchIntroProps {
+  teamLeft: IntroPlayer[];
+  teamRight: IntroPlayer[];
+  teamLeftName: string;
+  teamRightName: string;
+  language?: string;
+  isFunnyMode?: boolean;
+  onIntroFinish?: () => void;
+  onIntroCancel?: () => void;
+}
+
+export default function MatchIntro({
+  teamLeft,
+  teamRight,
+  teamLeftName,
+  teamRightName,
+  language = 'tr',
+  isFunnyMode = false,
+  onIntroFinish,
+  onIntroCancel
+}: MatchIntroProps) {
+  const t = INTRO_TEXTS[language] || INTRO_TEXTS.en;
   const d = DETAIL_LABELS[language] || DETAIL_LABELS.en;
+  const rankT = LEVEL_ASSESSMENT_I18N[language] || LEVEL_ASSESSMENT_I18N.en;
   const langCode = SPEECH_CODES[language] || 'en-US';
   
-  const [showGo, setShowGo] = useState(false);
-  const [detailPlayer, setDetailPlayer] = useState(null);
-  const isCancelled = useRef(false); 
-  const bgMusicRef = useRef(null); 
+  const [showGo, setShowGo] = useState<boolean>(false);
+  const [detailPlayer, setDetailPlayer] = useState<IntroPlayer | null>(null);
+  const isCancelled = useRef<boolean>(false);
+  const bgMusicRef = useRef<Audio.Sound | null>(null);
 
   const rightPlayer2X = useRef(new Animated.Value(width)).current; 
   const rightPlayer1X = useRef(new Animated.Value(width)).current; 
@@ -72,7 +108,7 @@ export default function MatchIntro({ teamLeft, teamRight, teamLeftName, teamRigh
     return `${randomPhrase}, `;
   };
 
-  const speakAsync = (text) => {
+  const speakAsync = (text: string): Promise<void> => {
     return new Promise((resolve) => {
       if (isCancelled.current) return resolve();
       Speech.stop();
@@ -81,8 +117,8 @@ export default function MatchIntro({ teamLeft, teamRight, teamLeftName, teamRigh
         language: langCode,
         pitch: 1.15,
         rate: rate,
-        onDone: resolve,
-        onError: resolve
+        onDone: () => resolve(),
+        onError: () => resolve()
       });
     });
   };
@@ -91,7 +127,7 @@ export default function MatchIntro({ teamLeft, teamRight, teamLeftName, teamRigh
     try {
       const { sound } = await Audio.Sound.createAsync(require('../../assets/playercard.mp3'));
       await sound.playAsync();
-      sound.setOnPlaybackStatusUpdate((status) => { if (status.didJustFinish) sound.unloadAsync(); });
+      sound.setOnPlaybackStatusUpdate((status: any) => { if (status.didJustFinish) sound.unloadAsync(); });
     } catch (error) { console.log("Ses efekti hatası:", error); }
   };
 
@@ -179,11 +215,27 @@ export default function MatchIntro({ teamLeft, teamRight, teamLeftName, teamRigh
     isCancelled.current = true;
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
     Speech.stop();
-    if (bgMusicRef.current) { bgMusicRef.current.stopAsync(); bgMusicRef.current.unloadAsync(); }
-    if(onIntroCancel) onIntroCancel();
+    if (bgMusicRef.current) {
+      bgMusicRef.current.stopAsync().catch(() => {});
+      bgMusicRef.current.unloadAsync().catch(() => {});
+      bgMusicRef.current = null;
+    }
+    if (onIntroCancel) onIntroCancel();
   };
 
-  const renderNameTag = (player, color, rotation, isInner = false) => (
+  const handleSkipIntro = () => {
+    isCancelled.current = true;
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+    Speech.stop();
+    if (bgMusicRef.current) {
+      bgMusicRef.current.stopAsync().catch(() => {});
+      bgMusicRef.current.unloadAsync().catch(() => {});
+      bgMusicRef.current = null;
+    }
+    if (onIntroFinish) onIntroFinish();
+  };
+
+  const renderNameTag = (player: IntroPlayer, color: string, rotation: string, isInner = false) => (
     <View style={[styles.nameTag, { transform: [{ rotate: rotation }] }, isInner && { marginTop: -110 }]}>
       <Text style={[styles.nameText, { color: color }]} numberOfLines={1}>{player.displayName || player.name}</Text>
       <View style={styles.tagDetails}>
@@ -193,16 +245,63 @@ export default function MatchIntro({ teamLeft, teamRight, teamLeftName, teamRigh
     </View>
   );
 
-  const openPlayerDetail = (player) => {
+  const openPlayerDetail = (player: IntroPlayer) => {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
     setDetailPlayer(player);
   };
 
-  const winPct = (player) => {
+  const winPct = (player: IntroPlayer) => {
     const total = player.totalMatches ?? 0;
     if (total === 0) return '--';
     const w = player.wins ?? 0;
     return `${Math.round((w / total) * 100)}%`;
+  };
+
+  const detailLevelBadgeTheme = useMemo(() => {
+    if (!detailPlayer || detailPlayer.padelLevel === undefined || detailPlayer.padelLevel === null) return null;
+    return getLevelBadgeTheme(detailPlayer.padelLevel, rankT);
+  }, [detailPlayer, rankT]);
+
+  const renderCourtAvatar = (player: IntroPlayer, sizeKey: 'big' | 'small', imageExtraStyle: any = {}) => {
+    const avatarStyle = sizeKey === 'big' ? styles.avatarBig : styles.avatarSmall;
+    const lvTh =
+      player?.padelLevel !== undefined && player?.padelLevel !== null
+        ? getLevelBadgeTheme(player.padelLevel, rankT)
+        : null;
+    const badgeFont = sizeKey === 'big' ? 11 : 9;
+    return (
+      <View style={{ position: 'relative' }}>
+        <Image source={player.avatar as any} style={[avatarStyle, imageExtraStyle] as any} resizeMode="contain" />
+        {lvTh ? (
+          <View
+            style={{
+              position: 'absolute',
+              top: '50%',
+              right: -25,
+              transform: [{ translateY: -15 }],
+              zIndex: 10,
+              backgroundColor: '#111',
+              borderRadius: 10,
+              borderWidth: 2,
+              borderColor: lvTh.color,
+              paddingHorizontal: sizeKey === 'big' ? 6 : 4,
+              paddingVertical: 2,
+              shadowColor: lvTh.color,
+              shadowOffset: { width: 0, height: 0 },
+              shadowOpacity: 1,
+              shadowRadius: 5,
+              elevation: 4,
+              alignItems: 'center',
+              justifyContent: 'center',
+            }}
+          >
+            <Text style={{ color: lvTh.color, fontWeight: '900', fontSize: badgeFont }}>
+              {parseFloat(player.padelLevel as string).toFixed(1)}
+            </Text>
+          </View>
+        ) : null}
+      </View>
+    );
   };
 
   return (
@@ -210,52 +309,47 @@ export default function MatchIntro({ teamLeft, teamRight, teamLeftName, teamRigh
       <Pressable style={styles.backButton} onPress={handleCancel}>
         <Ionicons name="arrow-back" size={28} color="#fff" />
       </Pressable>
+      <Pressable style={styles.skipButton} onPress={handleSkipIntro} hitSlop={8}>
+        <Text style={styles.skipButtonText}>{t.skip}</Text>
+      </Pressable>
 
-      {/* YENİ: TEPE NOKTASINDAKİ TAKIM İSİMLERİ */}
       <View style={styles.teamNamesHeader} pointerEvents="none">
         <Text style={styles.teamNameLeft}>{teamLeftName.toUpperCase()}</Text>
         <Text style={styles.teamNameRight}>{teamRightName.toUpperCase()}</Text>
       </View>
 
       <View style={styles.courtContainer} pointerEvents="none">
-        <Image source={require('../../assets/splash-parts/field2.png')} style={styles.courtImage} resizeMode="cover" />
+        <Image source={require('../../assets/splash-parts/field2.png')} style={styles.courtImage as any} resizeMode="cover" />
       </View>
 
       <View style={styles.centerStage}>
-        
-{/* SOL TAKIM (Mavi Takım) */}
-<View style={styles.leftTeamContainer}>
-{/* MAVİ SOL (Uzak Kenar, DIŞ OYUNCU) */}
-<Animated.View style={[styles.playerWrap, styles.leftBack, { transform: [{ translateX: leftPlayer2X }] }]}>
+        <View style={styles.leftTeamContainer}>
+          <Animated.View style={[styles.playerWrap, styles.leftBack, { transform: [{ translateX: leftPlayer2X }] }]}>
             <Pressable onPress={() => openPlayerDetail(teamLeft[1])}>
-              <Image source={teamLeft[1].avatar} style={styles.avatarSmall} resizeMode="contain" />
+              {renderCourtAvatar(teamLeft[1], 'small')}
             </Pressable>
             {renderNameTag(teamLeft[1], '#00d4ff', '-4deg', false)}
           </Animated.View>
           
-          {/* MAVİ SAĞ (Orta Çizgi Kenarı, İÇ OYUNCU) */}
           <Animated.View style={[styles.playerWrap, styles.leftFront, { transform: [{ translateX: leftPlayer1X }] }]}>
             <Pressable onPress={() => openPlayerDetail(teamLeft[0])}>
-              <Image source={teamLeft[0].avatar} style={styles.avatarBig} resizeMode="contain" />
+              {renderCourtAvatar(teamLeft[0], 'big')}
             </Pressable>
             {renderNameTag(teamLeft[0], '#00d4ff', '-4deg', true)}
           </Animated.View>
         </View>
 
-        {/* SAĞ TAKIM (Kırmızı Takım) */}
         <View style={styles.rightTeamContainer}>
-{/* KIRMIZI SAĞ (Uzak Kenar, DIŞ OYUNCU) */}
-<Animated.View style={[styles.playerWrap, styles.rightBack, { transform: [{ translateX: rightPlayer2X }] }]}>
+          <Animated.View style={[styles.playerWrap, styles.rightBack, { transform: [{ translateX: rightPlayer2X }] }]}>
             <Pressable onPress={() => openPlayerDetail(teamRight[0])}>
-              <Image source={teamRight[0].avatar} style={[styles.avatarSmall, { transform: [{ scaleX: -1 }] }]} resizeMode="contain" />
+              {renderCourtAvatar(teamRight[0], 'small', { transform: [{ scaleX: -1 }] })}
             </Pressable>
             {renderNameTag(teamRight[0], '#ff3366', '4deg', false)}
           </Animated.View>
 
-          {/* KIRMIZI SOL (Orta Çizgi Kenarı, İÇ OYUNCU) */}
           <Animated.View style={[styles.playerWrap, styles.rightFront, { transform: [{ translateX: rightPlayer1X }] }]}>
             <Pressable onPress={() => openPlayerDetail(teamRight[1])}>
-              <Image source={teamRight[1].avatar} style={[styles.avatarBig, { transform: [{ scaleX: -1 }] }]} resizeMode="contain" />
+              {renderCourtAvatar(teamRight[1], 'big', { transform: [{ scaleX: -1 }] })}
             </Pressable>
             {renderNameTag(teamRight[1], '#ff3366', '4deg', true)}
           </Animated.View>
@@ -275,13 +369,9 @@ export default function MatchIntro({ teamLeft, teamRight, teamLeftName, teamRigh
         )}
       </View>
 
-{/* SAV-45: Full-screen avatar + scrollable player info */}
-<Modal visible={!!detailPlayer} transparent animationType="fade">
+      <Modal visible={!!detailPlayer} transparent animationType="fade">
         <View style={styles.detailOverlay}>
-          {/* ÇÖZÜM 1: Arka plana tıklandığında kapatmak için tam ekran Pressable (Kartı sarmaz, böylece scroll bozulmaz) */}
           <Pressable style={StyleSheet.absoluteFill} onPress={() => setDetailPlayer(null)} />
-
-          {/* Kartın kendisi artık saf bir View. Scroll %100 çalışacak. */}
           <View style={[styles.detailCard, { height: '95%' }]}>
             {detailPlayer && (
               <>
@@ -290,9 +380,38 @@ export default function MatchIntro({ teamLeft, teamRight, teamLeftName, teamRigh
                 </Pressable>
 
                 <ScrollView style={{ flex: 1 }} contentContainerStyle={{ paddingBottom: 20 }} showsVerticalScrollIndicator={true}>
-{/* ÇÖZÜM 3: Avatar yüksekliğini tam kart boyu (ekranın %85'i) yaparak yazıları başlangıçta gizledik */}
-<View style={[styles.detailAvatarWrap, { aspectRatio: undefined, height: Dimensions.get('window').height * 0.80 }]}>
-                    <Image source={detailPlayer.avatar} style={styles.detailAvatarFull} resizeMode="contain" />
+                  <View style={[styles.detailAvatarWrap, { aspectRatio: undefined, height: Dimensions.get('window').height * 0.80 }]}>
+                    <View style={{ position: 'relative', alignSelf: 'center', width: '100%', height: '100%', justifyContent: 'center', alignItems: 'center' }}>
+                      <Image source={detailPlayer.avatar as any} style={styles.detailAvatarFull as any} resizeMode="contain" />
+                      {detailLevelBadgeTheme && (
+                        <View
+                          style={{
+                            position: 'absolute',
+                            top: '50%',
+                            right: -25,
+                            transform: [{ translateY: -15 }],
+                            zIndex: 10,
+                            backgroundColor: '#111',
+                            borderRadius: 12,
+                            borderWidth: 2,
+                            borderColor: detailLevelBadgeTheme.color,
+                            paddingHorizontal: 8,
+                            paddingVertical: 4,
+                            shadowColor: detailLevelBadgeTheme.color,
+                            shadowOffset: { width: 0, height: 0 },
+                            shadowOpacity: 1,
+                            shadowRadius: 6,
+                            elevation: 5,
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                          }}
+                        >
+                          <Text style={{ color: detailLevelBadgeTheme.color, fontWeight: '900', fontSize: 14 }}>
+                            {parseFloat(detailPlayer.padelLevel as string).toFixed(1)}
+                          </Text>
+                        </View>
+                      )}
+                    </View>
                   </View>
                   
                   <View style={styles.detailScrollContent}>
@@ -306,7 +425,43 @@ export default function MatchIntro({ teamLeft, teamRight, teamLeftName, teamRigh
                     <Text style={styles.detailRowValue}>{detailPlayer.name || '--'}</Text>
                     
                     <Text style={styles.detailRowLabel}>{d.ranking}</Text>
-                    <Text style={styles.detailRowValue}>—</Text>
+                    {detailLevelBadgeTheme ? (
+                      <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8, marginTop: 4, flexWrap: 'wrap', width: '100%' }}>
+                        <View
+                          style={{
+                            backgroundColor: '#111',
+                            borderRadius: 8,
+                            borderWidth: 1,
+                            borderColor: detailLevelBadgeTheme.color,
+                            paddingHorizontal: 8,
+                            paddingVertical: 4,
+                          }}
+                        >
+                          <Text
+                            style={{
+                              color: detailLevelBadgeTheme.color,
+                              fontWeight: '900',
+                              fontSize: 16,
+                            }}
+                          >
+                            {parseFloat(detailPlayer.padelLevel as string).toFixed(1)}
+                          </Text>
+                        </View>
+                        <Text
+                          style={{
+                            color: detailLevelBadgeTheme.color,
+                            fontSize: 14,
+                            fontWeight: '700',
+                            textTransform: 'uppercase',
+                            letterSpacing: 1,
+                          }}
+                        >
+                          {detailLevelBadgeTheme.title}
+                        </Text>
+                      </View>
+                    ) : (
+                      <Text style={{ color: '#888', fontSize: 14, marginTop: 4 }}>—</Text>
+                    )}
                     
                     <Text style={styles.detailRowLabel}>{d.matchesPlayed}</Text>
                     <Text style={styles.detailRowValue}>{String(detailPlayer.totalMatches ?? 0)}</Text>
@@ -330,35 +485,43 @@ export default function MatchIntro({ teamLeft, teamRight, teamLeftName, teamRigh
 const styles = StyleSheet.create({
   container: { flex: 1, backgroundColor: '#000', overflow: 'hidden' },
   backButton: { position: 'absolute', top: 30, left: 30, zIndex: 9999, padding: 10, backgroundColor: 'rgba(255,255,255,0.15)', borderRadius: 25 },
-  
-  // YENİ: Tepe Noktası Takım İsimleri
+  skipButton: {
+    position: 'absolute',
+    top: 30,
+    right: 24,
+    zIndex: 9999,
+    paddingVertical: 8,
+    paddingHorizontal: 16,
+    backgroundColor: 'rgba(255, 255, 255, 0.2)',
+    borderRadius: 20,
+    borderWidth: 1,
+    borderColor: 'rgba(255, 255, 255, 0.35)',
+  },
+  skipButtonText: {
+    color: 'rgba(255, 255, 255, 0.95)',
+    fontSize: 14,
+    fontWeight: '600',
+    letterSpacing: 0.5,
+  },
   teamNamesHeader: { position: 'absolute', top: 40, width: '100%', flexDirection: 'row', justifyContent: 'space-between', paddingHorizontal: '12%', zIndex: 100 },
   teamNameLeft: { color: '#00d4ff', fontSize: 30, fontWeight: '800', fontStyle: 'italic', textShadowColor: '#000', textShadowRadius: 10 },
   teamNameRight: { color: '#ff3366', fontSize: 30, fontWeight: '800', fontStyle: 'italic', textShadowColor: '#000', textShadowRadius: 10 },
-
-// GÜNCELLENDİ: Saha görselinin tamamını sığdırmak için 'stretch' kullanıldı ve kapsayıcı genişletildi
-courtContainer: { 
+  courtContainer: {
     position: 'absolute', width: '200%', height: '290%', top: '-100%', left: '-50%',
     transform: [{ perspective: 600 }, { rotateX: '70deg' }], 
     opacity: 0.85, zIndex: 0, justifyContent: 'center', alignItems: 'center'
   },
   courtImage: { width: '100%', height: '100%', resizeMode: 'stretch' },
-
   centerStage: { flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', zIndex: 10 },
   leftTeamContainer: { flex: 1, height: '100%', position: 'relative' },
   rightTeamContainer: { flex: 1, height: '100%', position: 'relative' },
   playerWrap: { position: 'absolute', alignItems: 'center' },
-  
-// GÜNCELLENDİ: Tüm oyuncular yaklaşık 50px yukarı taşındı
-leftFront: { bottom: '1%', right: '8%', zIndex: 10 },  // Mavi İç (Merkez)
-leftBack: { bottom: '38%', left: '3%', zIndex: 5 },    // Mavi Dış (Kenar)
-rightFront: { bottom: '1%', left: '8%', zIndex: 10 },  // Kırmızı İç (Merkez)
-rightBack: { bottom: '38%', right: '3%', zIndex: 5 },  // Kırmızı Dış (Kenar)
-
-// GÜNCELLENDİ: İçtekiler %10 küçültüldü, Dıştakiler %10 büyütüldü
-avatarBig: { width: 280, height: 380 }, 
-avatarSmall: { width: 155, height: 210, opacity: 0.9 },
-  
+  leftFront: { bottom: '1%', right: '8%', zIndex: 10 },
+  leftBack: { bottom: '38%', left: '3%', zIndex: 5 },
+  rightFront: { bottom: '1%', left: '8%', zIndex: 10 },
+  rightBack: { bottom: '38%', right: '3%', zIndex: 5 },
+  avatarBig: { width: 280, height: 380 },
+  avatarSmall: { width: 155, height: 210, opacity: 0.9 },
   nameTag: { 
     backgroundColor: '#111', paddingVertical: 8, paddingHorizontal: 20, borderRadius: 8, 
     borderWidth: 2, borderColor: '#333', marginTop: -30, 
@@ -368,16 +531,12 @@ avatarSmall: { width: 155, height: 210, opacity: 0.9 },
   nameText: { fontSize: 18, fontWeight: '900', textTransform: 'uppercase' },
   tagDetails: { flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: 4 },
   ageText: { color: '#aaa', fontSize: 13, fontWeight: 'bold' },
-
   vsContainer: { position: 'absolute', alignSelf: 'center', zIndex: 100, marginTop: -20 },
   introVsDiamond: { width: 80, height: 80, backgroundColor: '#000', transform: [{ rotate: '45deg' }], justifyContent: 'center', alignItems: 'center', borderWidth: 2, borderColor: '#fff' },
   vsText: { color: '#ccff00', fontSize: 32, fontWeight: '900', fontStyle: 'italic', transform: [{ rotate: '-45deg' }] },
   introGoButtonWrap: { position: 'absolute', bottom: -80, alignSelf: 'center', zIndex: 11 },
-  
-  // DÜZELTME: GO butonunun yazısı taşmasın (wrap yapmasın) diye ayarlandı
   introGoButton: { backgroundColor: '#ccff00', paddingVertical: 12, paddingHorizontal: 15, borderRadius: 25, shadowColor: '#ccff00', shadowOffset: { width: 0, height: 0 }, shadowOpacity: 0.8, shadowRadius: 10, elevation: 5, minWidth: 160, alignItems: 'center', justifyContent: 'center' },
   introGoButtonText: { color: '#000000', fontSize: 22, fontWeight: '900', fontStyle: 'italic', letterSpacing: 1, width: '100%', textAlign: 'center' },
-
   detailOverlay: { flex: 1, backgroundColor: 'rgba(0,0,0,0.85)', justifyContent: 'center', alignItems: 'center', padding: 24 },
   detailCard: { width: '100%', maxWidth: 340, maxHeight: '85%', backgroundColor: '#111', borderRadius: 20, borderWidth: 2, borderColor: '#333', overflow: 'hidden' },
   detailAvatarWrap: { width: '100%', aspectRatio: 1, backgroundColor: '#0a0a0a', justifyContent: 'center', alignItems: 'center' },

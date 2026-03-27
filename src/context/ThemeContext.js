@@ -1,5 +1,5 @@
 // SAV-41: Dark / daylight theme for login, lobby, main menu (not scoreboard)
-import React, { createContext, useContext, useState, useEffect } from 'react';
+import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 
 const THEME_KEY = '@padel_theme';
@@ -41,6 +41,15 @@ export function useTheme() {
 export function useThemeSetter() {
   const ctx = useContext(ThemeContext);
   return ctx.setTheme ?? (() => {});
+}
+
+/** Global light/dark — tek kaynak ThemeProvider + AsyncStorage (Firestore ile ezilmesin) */
+export function useThemeToggle() {
+  const theme = useTheme();
+  const setTheme = useThemeSetter();
+  return useCallback(() => {
+    setTheme(theme === 'dark' ? 'light' : 'dark');
+  }, [theme, setTheme]);
 }
 
 export const themeColors = {
