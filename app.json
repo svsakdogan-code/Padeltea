@@ -3,7 +3,7 @@
     "name": "PadeLTEA",
     "slug": "padel-scoreboard",
     "scheme": "padelskor",
-    "version": "1.0.0",
+    "version": "5.0.0",
     "userInterfaceStyle": "light",
     "orientation": "landscape",
     "icon": "./assets/icon.png",
@@ -23,6 +23,7 @@
       "bundleIdentifier": "com.padel.PadeLTEA"
     },
     "android": {
+      "softwareKeyboardLayoutMode": "resize",
       "userInterfaceStyle": "light",
       "adaptiveIcon": {
         "foregroundImage": "./assets/adaptive-icon.png",
@@ -57,7 +58,7 @@
         "expo-build-properties",
         {
           "android": {
-            "kotlinVersion": "2.0.21"
+            "kotlinVersion": "2.1.20"
           }
         }
       ],
@@ -76,7 +77,8 @@
           "sounds": []
         }
       ],
-      "./plugins/withReactNativeKeyeventAndroid.js"
+      "./plugins/withReactNativeKeyeventAndroid.js",
+      "expo-audio"
     ]
   }
 }

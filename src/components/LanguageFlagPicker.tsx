@@ -1,8 +1,7 @@
 // components/LanguageFlagPicker.tsx
 import React, { useState } from 'react';
 import { View, Text, Pressable, Modal, StyleSheet, StyleProp, ViewStyle } from 'react-native';
-// Not: ThemeContext henüz TS'ye geçmediği için şimdilik olduğu gibi bırakıyoruz
-import { useTheme, themeColors } from '../context/ThemeContext';
+import { useAppThemeColors } from '../theme/useAppThemeColors';
 
 // 1. İzin verilen dillerin kesin listesi (Literal Type)
 export type LanguageCode = 'en' | 'es' | 'tr';
@@ -46,9 +45,7 @@ export default function LanguageFlagPicker({
 }: LanguageFlagPickerProps) {
   const [open, setOpen] = useState<boolean>(false);
   
-  // themeColors ve useTheme henüz any (TS'ye geçmediği için)
-  const theme = useTheme();
-  const colors = themeColors[theme as keyof typeof themeColors] || themeColors.dark; 
+  const colors = useAppThemeColors(); 
   
   const current = LANGUAGE_OPTIONS.find((o) => o.code === value) || LANGUAGE_OPTIONS[0];
 

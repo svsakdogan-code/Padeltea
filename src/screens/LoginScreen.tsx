@@ -1,66 +1,129 @@
-// src/screens/LoginScreen.tsx
-import React, { useState, useEffect } from 'react';
-import { 
-  View, 
-  Text, 
-  TextInput, 
-  Pressable, 
-  StyleSheet, 
-  Alert, 
-  ActivityIndicator, 
-  KeyboardAvoidingView, 
-  Platform, 
-  ScrollView, 
-  Switch, 
-  StatusBar 
+// src/screens/LoginScreen.tsx — Stitch "Padeltea Login Screen" (HTML reference), portrait + landscape
+import React, { useState, useEffect, useMemo } from 'react';
+import {
+  View,
+  Text,
+  TextInput,
+  Pressable,
+  StyleSheet,
+  Alert,
+  ActivityIndicator,
+  KeyboardAvoidingView,
+  Platform,
+  ScrollView,
+  Switch,
+  StatusBar,
+  Dimensions,
+  Image,
 } from 'react-native';
+import { LinearGradient } from 'expo-linear-gradient';
+import { SafeAreaView } from 'react-native-safe-area-context';
 import { signInWithEmailAndPassword } from 'firebase/auth';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { auth } from '../services/firebase';
 import * as ScreenOrientation from 'expo-screen-orientation';
 import LanguageFlagPicker, { LanguageCode } from '../components/LanguageFlagPicker';
 // @ts-ignore
-import { useTheme, useThemeSetter, themeColors } from '../context/ThemeContext';
+import { useTheme, useThemeSetter } from '../context/ThemeContext';
+
+/** Colors from Stitch HTML (dark neon). */
+const STITCH = {
+  cyan: '#00ffff',
+  cyanDeep: '#00bfff',
+  lime: '#a3ff00',
+  buttonText: '#002233',
+  gradDark: ['#1a0f2e', '#0d1b2a', '#0f2e3f'] as const,
+  gradLight: ['#e8f4fc', '#dceefa', '#cfe8f5'] as const,
+  placeholder: '#a0aec0',
+  slateLine: '#475569',
+};
 
 const i18n = {
   en: {
-    title: 'Padel', subtitle: 'Welcome to the Tournament', email: 'Email', password: 'Password',
-    login: 'Login', noAccount: "Don't have an account?", registerNow: 'Register Now',
-    or: 'OR', guestLogin: 'Continue Offline (Guest)', error: 'Error',
-    fillFields: 'Please enter email and password.', loginFailed: 'Login Failed', invalidCreds: 'Invalid email or password.', rememberMe: 'Remember Me'
+    socialTagline: 'Social padel scoreboard',
+    email: 'Email address',
+    password: 'Password',
+    login: 'Login',
+    noAccount: "Don't have an account? ",
+    registerNow: 'Register Now',
+    or: 'OR',
+    guestLogin: 'Continue Offline (Guest)',
+    error: 'Error',
+    fillFields: 'Please enter email and password.',
+    loginFailed: 'Login failed',
+    invalidCreds: 'Invalid email or password.',
+    rememberMe: 'Remember Me',
   },
   es: {
-    title: 'Padel', subtitle: 'Bienvenido al Torneo', email: 'Correo electrónico', password: 'Contraseña',
-    login: 'Iniciar Sesión', noAccount: '¿No tienes cuenta?', registerNow: 'Regístrate Ahora',
-    or: 'O', guestLogin: 'Continuar sin conexión (Invitado)', error: 'Error',
-    fillFields: 'Por favor ingrese correo y contraseña.', loginFailed: 'Error', invalidCreds: 'Correo o contraseña inválidos.', rememberMe: 'Recordarme'
+    socialTagline: 'Marcador social de pádel',
+    email: 'Correo electrónico',
+    password: 'Contraseña',
+    login: 'Entrar',
+    noAccount: '¿No tienes cuenta? ',
+    registerNow: 'Regístrate',
+    or: 'O',
+    guestLogin: 'Continuar sin conexión (invitado)',
+    error: 'Error',
+    fillFields: 'Introduce correo y contraseña.',
+    loginFailed: 'Error al iniciar sesión',
+    invalidCreds: 'Correo o contraseña incorrectos.',
+    rememberMe: 'Recordarme',
   },
   tr: {
-    title: 'Padel', subtitle: 'Turnuvaya Hoş Geldiniz', email: 'E-posta', password: 'Şifre',
-    login: 'Giriş Yap', noAccount: 'Hesabın yok mu?', registerNow: 'Hemen Kayıt Ol',
-    or: 'VEYA', guestLogin: 'Çevrimdışı Devam Et (Misafir)', error: 'Hata',
-    fillFields: 'Lütfen e-posta ve şifrenizi girin.', loginFailed: 'Giriş Başarısız', invalidCreds: 'E-posta veya şifre hatalı.', rememberMe: 'Beni Hatırla'
-  }
+    socialTagline: 'Sosyal padel skor tablosu',
+    email: 'E-posta adresi',
+    password: 'Şifre',
+    login: 'Giriş yap',
+    noAccount: 'Hesabın yok mu? ',
+    registerNow: 'Kayıt ol',
+    or: 'VEYA',
+    guestLogin: 'Çevrimdışı devam et (misafir)',
+    error: 'Hata',
+    fillFields: 'E-posta ve şifre girin.',
+    loginFailed: 'Giriş başarısız',
+    invalidCreds: 'E-posta veya şifre hatalı.',
+    rememberMe: 'Beni hatırla',
+  },
 };
 
 export interface LoginScreenProps {
-  navigation: any; // React Navigation tipi gelene kadar any
+  navigation: any;
 }
 
 export default function LoginScreen({ navigation }: LoginScreenProps) {
+  /** Screen size for orientation — not affected by keyboard (avoids layout thrash on Android). */
+  const [screenDims, setScreenDims] = useState(() => Dimensions.get('screen'));
+  /** Window width only — keyboard usually changes height, not width. */
+  const [windowWidth, setWindowWidth] = useState(() => Dimensions.get('window').width);
+
+  const isLandscape = screenDims.width > screenDims.height;
+
   const [email, setEmail] = useState<string>('');
   const [password, setPassword] = useState<string>('');
   const [loading, setLoading] = useState<boolean>(false);
-  const [language, setLanguage] = useState<LanguageCode>('tr'); 
+  const [language, setLanguage] = useState<LanguageCode>('tr');
   const [rememberMe, setRememberMe] = useState<boolean>(true);
 
   const t = i18n[language] || i18n.en;
   const theme = useTheme();
   const setTheme = useThemeSetter() as any;
-  const colors = themeColors[theme] || themeColors.dark;
+  const isDark = theme === 'dark';
+
+  const formColumnWidth = useMemo(() => {
+    if (!isLandscape) return undefined;
+    return Math.min(448, Math.max(300, Math.round(windowWidth * 0.44)));
+  }, [isLandscape, windowWidth]);
 
   useEffect(() => {
     ScreenOrientation.unlockAsync().catch(() => {});
+  }, []);
+
+  useEffect(() => {
+    const sub = Dimensions.addEventListener('change', ({ window, screen }) => {
+      setWindowWidth(window.width);
+      setScreenDims(screen);
+    });
+    return () => sub.remove();
   }, []);
 
   useEffect(() => {
@@ -86,7 +149,7 @@ export default function LoginScreen({ navigation }: LoginScreenProps) {
         await AsyncStorage.removeItem('savedEmail');
       }
       await signInWithEmailAndPassword(auth, email, password);
-    } catch (error) {
+    } catch {
       Alert.alert(t.loginFailed, t.invalidCreds);
     } finally {
       setLoading(false);
@@ -97,97 +160,442 @@ export default function LoginScreen({ navigation }: LoginScreenProps) {
     navigation.replace('MatchScreen');
   };
 
-  return (
-    <KeyboardAvoidingView style={[styles.container, { backgroundColor: colors.bg }]} behavior={Platform.OS === 'ios' ? 'padding' : 'height'}>
-      <StatusBar hidden />
-      <View style={styles.langRow}>
-        <Pressable onPress={() => setTheme(theme === 'dark' ? 'light' : 'dark')} style={[styles.themeToggle, { borderColor: colors.border }]}>
-          <Text style={{ fontSize: 20 }}>{theme === 'dark' ? '☀️' : '🌙'}</Text>
-        </Pressable>
-        <LanguageFlagPicker
-          value={language}
-          currentLang={language}
-          onSelect={(lang) => { setLanguage(lang); AsyncStorage.setItem('@padel_language', lang); }}
-          compact
+  const textPrimary = isDark ? '#ffffff' : '#0f172a';
+  const textMuted = isDark ? '#e5e7eb' : '#475569';
+  const textSoft = isDark ? '#d1d5db' : '#64748b';
+  const glowBorder = isDark ? 'rgba(255,255,255,0.2)' : 'rgba(5, 95, 120, 0.22)';
+  /** Light mode: darker teal for links / outlines (readable on pale blue background). */
+  const linkAccent = isDark ? STITCH.cyan : '#045a73';
+  const iconToolBg = isDark ? 'rgba(0,0,0,0.35)' : 'rgba(255,255,255,0.55)';
+
+  const logoRingBg = isDark ? 'rgba(0,0,0,0.5)' : 'rgba(255,255,255,0.9)';
+
+  const inputGlassBg = isDark ? 'rgba(255,255,255,0.08)' : 'rgba(255,255,255,0.82)';
+
+  const LogoSection = (
+    <View style={[styles.logoSection, isLandscape && styles.logoSectionLandscape]}>
+      <View style={styles.logoRow}>
+        <View style={styles.logoGlowCluster}>
+          <View style={[styles.logoNeonGlow, styles.logoNeonGlowOuter]} />
+          <View style={[styles.logoNeonGlow, styles.logoNeonGlowMid]} />
+          <View style={[styles.logoNeonGlow, styles.logoNeonGlowInner]} />
+          <View
+            style={[
+              styles.logoRing,
+              {
+                backgroundColor: logoRingBg,
+                borderColor: STITCH.lime,
+              },
+            ]}
+          >
+            <Image source={require('../../assets/icon.png')} style={styles.logoImage} resizeMode="cover" />
+          </View>
+        </View>
+        <View style={styles.logoToolsColumn}>
+          <Pressable
+            onPress={() => setTheme(theme === 'dark' ? 'light' : 'dark')}
+            style={[styles.logoToolBtn, { backgroundColor: iconToolBg }]}
+            accessibilityRole="button"
+            accessibilityLabel={isDark ? 'Light theme' : 'Dark theme'}
+          >
+            <Text style={{ fontSize: 17 }}>{isDark ? '☀️' : '🌙'}</Text>
+          </Pressable>
+          <View style={[styles.logoToolBtn, { backgroundColor: iconToolBg }]}>
+            <LanguageFlagPicker
+              value={language}
+              currentLang={language}
+              onSelect={(lang) => {
+                setLanguage(lang);
+                AsyncStorage.setItem('@padel_language', lang);
+              }}
+              compact
+              style={{ backgroundColor: 'transparent', borderWidth: 0 }}
+            />
+          </View>
+        </View>
+      </View>
+      <Text style={[styles.logoTitle, { color: textPrimary }]}>PADELTEA</Text>
+      <Text style={[styles.logoSubtitle, { color: textMuted }]}>{t.socialTagline}</Text>
+    </View>
+  );
+
+  const FormBody = (
+    <View style={[styles.formInner, { maxWidth: isLandscape ? undefined : 448, width: '100%' }]}>
+      <View style={styles.inputWrap}>
+        <TextInput
+          style={[
+            styles.input,
+            {
+              borderColor: glowBorder,
+              color: textPrimary,
+              backgroundColor: inputGlassBg,
+            },
+          ]}
+          placeholder={t.email}
+          placeholderTextColor={STITCH.placeholder}
+          autoCapitalize="none"
+          keyboardType="email-address"
+          autoComplete="email"
+          value={email}
+          onChangeText={setEmail}
+        />
+      </View>
+      <View style={styles.inputWrap}>
+        <TextInput
+          style={[
+            styles.input,
+            {
+              borderColor: glowBorder,
+              color: textPrimary,
+              backgroundColor: inputGlassBg,
+            },
+          ]}
+          placeholder={t.password}
+          placeholderTextColor={STITCH.placeholder}
+          secureTextEntry
+          autoComplete="password"
+          value={password}
+          onChangeText={setPassword}
         />
       </View>
 
-      <ScrollView contentContainerStyle={styles.scrollContent} showsVerticalScrollIndicator={false} keyboardShouldPersistTaps="handled">
-        <View style={styles.formContainer}>
-          <Text style={[styles.title, { color: colors.text }]}>{t.title}<Text style={[styles.titleHighlight, { color: colors.primary }]}>TEA</Text></Text>
-          <Text style={[styles.subtitle, { color: colors.textMuted }]}>{t.subtitle}</Text>
+      <View style={styles.rememberRow}>
+        <Switch
+          value={rememberMe}
+          onValueChange={setRememberMe}
+          trackColor={{ false: isDark ? 'rgba(255,255,255,0.15)' : '#cbd5e1', true: STITCH.cyan }}
+          thumbColor={isDark ? STITCH.cyan : '#f8fafc'}
+          ios_backgroundColor={isDark ? 'rgba(255,255,255,0.15)' : '#cbd5e1'}
+        />
+        <Text style={[styles.rememberLabel, { color: textMuted }]}>{t.rememberMe}</Text>
+      </View>
 
-          <TextInput
-            style={[styles.input, { backgroundColor: colors.inputBg, borderColor: colors.border, color: colors.text }]}
-            placeholder={t.email}
-            placeholderTextColor={colors.textMuted}
-            autoCapitalize="none"
-            keyboardType="email-address"
-            value={email}
-            onChangeText={setEmail}
-          />
-          <TextInput
-            style={[styles.input, { backgroundColor: colors.inputBg, borderColor: colors.border, color: colors.text }]}
-            placeholder={t.password}
-            placeholderTextColor={colors.textMuted}
-            secureTextEntry
-            value={password}
-            onChangeText={setPassword}
-          />
+      <Pressable
+        onPress={handleLogin}
+        disabled={loading}
+        style={({ pressed }) => [styles.loginBtnOuter, { opacity: pressed ? 0.92 : 1 }]}
+      >
+        <LinearGradient colors={[STITCH.cyan, STITCH.cyanDeep]} start={{ x: 0.5, y: 0 }} end={{ x: 0.5, y: 1 }} style={styles.loginGradient}>
+          {loading ? (
+            <ActivityIndicator color={STITCH.buttonText} />
+          ) : (
+            <Text style={styles.loginBtnText}>{t.login}</Text>
+          )}
+        </LinearGradient>
+      </Pressable>
 
-          <View style={styles.rememberRow}>
-            <Switch 
-              value={rememberMe} 
-              onValueChange={setRememberMe} 
-              trackColor={{ false: colors.border, true: colors.primary }} 
-              thumbColor={theme === 'dark' ? '#ffffff' : '#f0f0f0'} 
-            />
-            <Text style={[styles.rememberText, { color: colors.textMuted }]}>{t.rememberMe}</Text>
-          </View>
+      <Pressable onPress={() => navigation.navigate('RegisterScreen')} style={styles.registerBlock}>
+        <Text style={[styles.registerLine, { color: textSoft }]}>
+          {t.noAccount}
+          <Text style={{ color: linkAccent, fontWeight: '700' }}>{t.registerNow}</Text>
+        </Text>
+      </Pressable>
 
-          <Pressable style={({pressed}) => [styles.button, { backgroundColor: colors.primary }, pressed && styles.buttonPressed]} onPress={handleLogin} disabled={loading}>
-            {loading ? <ActivityIndicator color={theme === 'dark' ? '#000' : '#fff'} /> : <Text style={styles.buttonText}>{t.login}</Text>}
-          </Pressable>
+      <View style={styles.dividerRow}>
+        <View style={[styles.dividerLine, { backgroundColor: isDark ? STITCH.slateLine : '#94a3b8' }]} />
+        <Text style={[styles.dividerOr, { color: linkAccent }]}>{t.or}</Text>
+        <View style={[styles.dividerLine, { backgroundColor: isDark ? STITCH.slateLine : '#94a3b8' }]} />
+      </View>
 
-          <Pressable onPress={() => navigation.navigate('RegisterScreen')} style={{ marginTop: 20 }}>
-            <Text style={[styles.linkText, { color: colors.textMuted }]}>{t.noAccount} <Text style={[styles.linkHighlight, { color: colors.primary }]}>{t.registerNow}</Text></Text>
-          </Pressable>
+      <View style={styles.guestOuter}>
+        <Pressable
+          onPress={handleGuestLogin}
+          style={({ pressed }) => [
+            styles.guestBtn,
+            {
+              borderColor: linkAccent,
+              backgroundColor: pressed ? (isDark ? 'rgba(0,255,255,0.08)' : 'rgba(4,90,115,0.1)') : 'transparent',
+            },
+          ]}
+        >
+          <Text style={[styles.guestBtnText, { color: linkAccent }]}>{t.guestLogin}</Text>
+        </Pressable>
+      </View>
+    </View>
+  );
 
-          <View style={styles.dividerContainer}>
-            <View style={[styles.line, { backgroundColor: colors.border }]} />
-            <Text style={[styles.orText, { color: colors.textMuted }]}>{t.or}</Text>
-            <View style={[styles.line, { backgroundColor: colors.border }]} />
-          </View>
+  const Blobs = (
+    <>
+      <View
+        pointerEvents="none"
+        style={[
+          styles.blob,
+          {
+            backgroundColor: isDark ? 'rgba(192,38,211,0.22)' : 'rgba(192,38,211,0.12)',
+            top: '18%',
+            left: -80,
+          },
+        ]}
+      />
+      <View
+        pointerEvents="none"
+        style={[
+          styles.blob,
+          {
+            backgroundColor: isDark ? 'rgba(6,182,212,0.2)' : 'rgba(6,182,212,0.15)',
+            bottom: -60,
+            right: -70,
+            width: 300,
+            height: 300,
+            borderRadius: 150,
+          },
+        ]}
+      />
+    </>
+  );
 
-          <Pressable style={({pressed}) => [styles.guestButton, { borderColor: colors.border }, pressed && styles.buttonPressed]} onPress={handleGuestLogin}>
-            <Text style={[styles.guestButtonText, { color: colors.text }]}>{t.guestLogin}</Text>
-          </Pressable>
-        </View>
+  const scrollCommon = {
+    showsVerticalScrollIndicator: false as const,
+    keyboardShouldPersistTaps: 'handled' as const,
+    keyboardDismissMode: 'on-drag' as const,
+  };
+
+  const mainContent = isLandscape ? (
+    <View style={styles.landscapeRow}>
+      <View style={styles.heroColumn}>
+        <View style={styles.landLogoCenter}>{LogoSection}</View>
+      </View>
+      <ScrollView
+        style={[styles.landFormScroll, { width: formColumnWidth ?? 400 }]}
+        contentContainerStyle={styles.landFormContent}
+        {...scrollCommon}
+      >
+        {FormBody}
       </ScrollView>
-    </KeyboardAvoidingView>
+    </View>
+  ) : (
+    <ScrollView contentContainerStyle={styles.scrollPortrait} {...scrollCommon}>
+      <View style={styles.portraitMain}>
+        {LogoSection}
+        {FormBody}
+      </View>
+    </ScrollView>
+  );
+
+  const keyboardWrapper =
+    Platform.OS === 'ios' ? (
+      <KeyboardAvoidingView style={styles.flex} behavior="padding" keyboardVerticalOffset={8}>
+        {mainContent}
+      </KeyboardAvoidingView>
+    ) : (
+      <View style={styles.flex}>{mainContent}</View>
+    );
+
+  return (
+    <View style={styles.root}>
+      <StatusBar barStyle={isDark ? 'light-content' : 'dark-content'} />
+      <LinearGradient
+        colors={isDark ? [...STITCH.gradDark] : [...STITCH.gradLight]}
+        start={{ x: 0.15, y: 0.4 }}
+        end={{ x: 0.85, y: 0.6 }}
+        style={StyleSheet.absoluteFill}
+      />
+      {Blobs}
+
+      <SafeAreaView style={styles.safe} edges={['top', 'bottom', 'left', 'right']}>
+        {keyboardWrapper}
+      </SafeAreaView>
+    </View>
   );
 }
 
 const styles = StyleSheet.create({
-  container: { flex: 1 },
-  scrollContent: { flexGrow: 1, justifyContent: 'center', alignItems: 'center', paddingTop: 12, paddingBottom: 40, paddingHorizontal: 20 },
-  langRow: { position: 'absolute', top: 8, right: 20, flexDirection: 'row', gap: 10, alignItems: 'center', zIndex: 100 },
-  themeToggle: { paddingVertical: 6, paddingHorizontal: 10, borderRadius: 8, borderWidth: 2 },
-  formContainer: { width: '100%', maxWidth: 400, alignItems: 'center' },
-  title: { fontSize: 42, fontWeight: '900', color: '#fff', marginBottom: 5 },
-  titleHighlight: { color: '#00d4ff' },
-  subtitle: { fontSize: 16, color: '#888', marginBottom: 40 },
-  input: { width: '100%', backgroundColor: 'rgba(255,255,255,0.05)', borderWidth: 1, borderColor: 'rgba(255,255,255,0.1)', color: '#fff', padding: 14, borderRadius: 12, marginBottom: 16, fontSize: 15 },
-  rememberRow: { flexDirection: 'row', alignItems: 'center', width: '100%', marginBottom: 16 },
-  rememberText: { color: '#888', marginLeft: 10, fontSize: 14 },
-  button: { width: '100%', backgroundColor: '#00d4ff', padding: 16, borderRadius: 12, alignItems: 'center', marginTop: 10 },
-  buttonPressed: { opacity: 0.8 },
-  buttonText: { color: '#000', fontSize: 16, fontWeight: '800', letterSpacing: 1 },
-  linkText: { color: '#888', fontSize: 14 },
-  linkHighlight: { color: '#00d4ff', fontWeight: 'bold' },
-  dividerContainer: { flexDirection: 'row', alignItems: 'center', width: '100%', marginVertical: 30 },
-  line: { flex: 1, height: 1, backgroundColor: 'rgba(255,255,255,0.1)' },
-  orText: { color: '#666', marginHorizontal: 10, fontSize: 12, fontWeight: 'bold' },
-  guestButton: { width: '100%', backgroundColor: 'transparent', padding: 16, borderRadius: 12, alignItems: 'center', borderWidth: 2, borderColor: 'rgba(255,255,255,0.2)' },
-  guestButtonText: { color: '#fff', fontSize: 15, fontWeight: '600' }
+  root: { flex: 1, backgroundColor: '#0d1b2a' },
+  flex: { flex: 1 },
+  safe: { flex: 1 },
+  logoRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 14,
+    width: '100%',
+  },
+  logoToolsColumn: {
+    justifyContent: 'center',
+    gap: 10,
+  },
+  logoToolBtn: {
+    width: 44,
+    height: 44,
+    borderRadius: 12,
+    alignItems: 'center',
+    justifyContent: 'center',
+    overflow: 'hidden',
+  },
+  blob: {
+    position: 'absolute',
+    width: 256,
+    height: 256,
+    borderRadius: 128,
+    zIndex: 0,
+  },
+  landscapeRow: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'stretch',
+    paddingTop: 16,
+  },
+  heroColumn: {
+    flex: 1,
+    justifyContent: 'center',
+    paddingLeft: 20,
+    paddingRight: 8,
+  },
+  landLogoCenter: { alignItems: 'center', justifyContent: 'center', paddingVertical: 16 },
+  landFormScroll: { flexShrink: 0 },
+  landFormContent: {
+    flexGrow: 1,
+    justifyContent: 'center',
+    paddingRight: 24,
+    paddingLeft: 12,
+    paddingVertical: 16,
+  },
+  scrollPortrait: {
+    flexGrow: 1,
+    paddingTop: 8,
+    paddingBottom: 32,
+  },
+  portraitMain: {
+    flex: 1,
+    alignItems: 'center',
+    paddingHorizontal: 24,
+    maxWidth: 480,
+    width: '100%',
+    alignSelf: 'center',
+  },
+  logoSection: {
+    alignItems: 'center',
+    width: '100%',
+    marginBottom: 32,
+    marginTop: 8,
+  },
+  logoSectionLandscape: {
+    marginBottom: 0,
+    marginTop: 0,
+  },
+  logoGlowCluster: {
+    width: 168,
+    height: 168,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginBottom: 0,
+  },
+  logoNeonGlow: {
+    position: 'absolute',
+  },
+  logoNeonGlowOuter: {
+    width: 164,
+    height: 164,
+    borderRadius: 82,
+    top: 2,
+    left: 2,
+    backgroundColor: 'rgba(0, 210, 255, 0.11)',
+  },
+  logoNeonGlowMid: {
+    width: 136,
+    height: 136,
+    borderRadius: 68,
+    top: 16,
+    left: 16,
+    backgroundColor: 'rgba(0, 214, 255, 0.18)',
+  },
+  logoNeonGlowInner: {
+    width: 112,
+    height: 112,
+    borderRadius: 56,
+    top: 28,
+    left: 28,
+    backgroundColor: 'rgba(0, 230, 255, 0.22)',
+  },
+  logoRing: {
+    width: 96,
+    height: 96,
+    borderRadius: 48,
+    borderWidth: 2,
+    alignItems: 'center',
+    justifyContent: 'center',
+    overflow: 'hidden',
+  },
+  logoImage: { width: 88, height: 88, borderRadius: 44 },
+  logoTitle: {
+    fontSize: 24,
+    fontWeight: '800',
+    letterSpacing: 3,
+    textAlign: 'center',
+    marginTop: 18,
+  },
+  logoSubtitle: {
+    fontSize: 12,
+    fontWeight: '600',
+    letterSpacing: 0.4,
+    marginTop: 6,
+    textAlign: 'center',
+  },
+  formInner: {
+    width: '100%',
+    alignItems: 'stretch',
+  },
+  inputWrap: {
+    marginBottom: 16,
+  },
+  input: {
+    width: '100%',
+    borderWidth: 1,
+    borderRadius: 14,
+    paddingVertical: 14,
+    paddingHorizontal: 16,
+    fontSize: 14,
+  },
+  rememberRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    marginBottom: 10,
+    marginTop: 8,
+    alignSelf: 'center',
+  },
+  rememberLabel: { fontSize: 13 },
+  loginBtnOuter: {
+    borderRadius: 9999,
+    overflow: 'hidden',
+    marginTop: 14,
+    alignSelf: 'stretch',
+  },
+  loginGradient: {
+    paddingVertical: 14,
+    paddingHorizontal: 22,
+    alignItems: 'center',
+    justifyContent: 'center',
+    minHeight: 50,
+    borderRadius: 9999,
+  },
+  loginBtnText: {
+    fontSize: 16,
+    fontWeight: '800',
+    color: STITCH.buttonText,
+  },
+  registerBlock: { marginTop: 20, alignItems: 'center' },
+  registerLine: { fontSize: 13, textAlign: 'center' },
+  dividerRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    marginVertical: 26,
+    width: '100%',
+  },
+  dividerLine: { flex: 1, height: StyleSheet.hairlineWidth },
+  dividerOr: {
+    marginHorizontal: 16,
+    fontSize: 11,
+    fontWeight: '700',
+    letterSpacing: 1,
+  },
+  guestOuter: { width: '100%' },
+  guestBtn: {
+    width: '100%',
+    paddingVertical: 14,
+    borderRadius: 14,
+    borderWidth: 1,
+    alignItems: 'center',
+  },
+  guestBtnText: { fontSize: 14, fontWeight: '600' },
 });

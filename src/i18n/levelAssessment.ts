@@ -90,4 +90,4 @@ export const LEVEL_ASSESSMENT_I18N = {
     rankAdvanced: 'İleri Seviye',
     rankMaster: 'Usta',
   },
-};
+} as const;

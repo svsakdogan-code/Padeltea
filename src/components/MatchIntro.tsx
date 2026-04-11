@@ -2,7 +2,12 @@ import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { View, Text, StyleSheet, Animated, Dimensions, Image, Pressable, Modal, ScrollView, ImageSourcePropType } from 'react-native';
 import * as Speech from 'expo-speech'; 
 import * as Haptics from 'expo-haptics';
-import { Audio } from 'expo-av'; 
+import { createAudioPlayer } from 'expo-audio';
+import {
+  disposeAudioPlayer,
+  playSoundEffect,
+  type ManagedAudioPlayer,
+} from '../utils/expoAudioHelpers';
 // @ts-ignore
 import { Ionicons } from '@expo/vector-icons';
 import { getLevelBadgeTheme } from './UserDetailModal';
@@ -92,8 +97,11 @@ export default function MatchIntro({
   
   const [showGo, setShowGo] = useState<boolean>(false);
   const [detailPlayer, setDetailPlayer] = useState<IntroPlayer | null>(null);
-  const isCancelled = useRef<boolean>(false); 
-  const bgMusicRef = useRef<Audio.Sound | null>(null); 
+  const isSinglesLayout = teamLeft.length === 1 && teamRight.length === 1;
+  const isCancelled = useRef<boolean>(false);
+  const skipToFinalRef = useRef<boolean>(false);
+  const bgMusicRef = useRef<ManagedAudioPlayer | null>(null);
+  const goPulseRef = useRef<ReturnType<typeof Animated.loop> | null>(null);
 
   const rightPlayer2X = useRef(new Animated.Value(width)).current; 
   const rightPlayer1X = useRef(new Animated.Value(width)).current; 
@@ -111,83 +119,144 @@ export default function MatchIntro({
   const speakAsync = (text: string): Promise<void> => {
     return new Promise((resolve) => {
       if (isCancelled.current) return resolve();
+      if (skipToFinalRef.current) return resolve();
       Speech.stop();
-      const rate = language === 'tr' ? 1.05 : 0.90;
+      if (isCancelled.current || skipToFinalRef.current) return resolve();
+      const rate = language === 'tr' ? 1.05 : 0.9;
+      let settled = false;
+      let poll: ReturnType<typeof setInterval> | null = null;
+      const finish = () => {
+        if (settled) return;
+        settled = true;
+        if (poll) clearInterval(poll);
+        resolve();
+      };
+      poll = setInterval(() => {
+        if (skipToFinalRef.current || isCancelled.current) {
+          Speech.stop();
+          finish();
+        }
+      }, 100);
       Speech.speak(text, {
         language: langCode,
         pitch: 1.15,
-        rate: rate,
-        onDone: () => resolve(),
-        onError: () => resolve()
+        rate,
+        onDone: finish,
+        onError: finish,
       });
     });
   };
 
-  const playWhoosh = async () => {
-    try {
-      const { sound } = await Audio.Sound.createAsync(require('../../assets/playercard.mp3'));
-      await sound.playAsync();
-      sound.setOnPlaybackStatusUpdate((status: any) => { if (status.didJustFinish) sound.unloadAsync(); });
-    } catch (error) { console.log("Ses efekti hatası:", error); }
+  const playWhoosh = () => {
+    playSoundEffect(require('../../assets/playercard.mp3'), (error) => {
+      console.log('Ses efekti hatası:', error);
+    });
   };
 
   useEffect(() => {
-    const initMusic = async () => {
+    const initMusic = () => {
       try {
-        const { sound } = await Audio.Sound.createAsync(require('../../assets/rocky.mp3'));
-        bgMusicRef.current = sound;
-        await sound.setIsLoopingAsync(true);
-        await sound.setVolumeAsync(0.25); 
-        await sound.playAsync();
-      } catch (e) { console.log('Rocky music error', e); }
+        const player = createAudioPlayer(require('../../assets/rocky.mp3'), {
+          keepAudioSessionActive: true,
+        });
+        bgMusicRef.current = player;
+        player.loop = true;
+        player.volume = 0.25;
+        player.play();
+      } catch (e) {
+        console.log('Rocky music error', e);
+      }
     };
     initMusic();
 
+    const pause = () =>
+      new Promise<void>((resolve) => {
+        if (isCancelled.current || skipToFinalRef.current) return resolve();
+        let settled = false;
+        let iv: ReturnType<typeof setInterval>;
+        const done = () => {
+          if (settled) return;
+          settled = true;
+          clearInterval(iv);
+          resolve();
+        };
+        const tId = setTimeout(done, 700);
+        iv = setInterval(() => {
+          if (skipToFinalRef.current || isCancelled.current) {
+            clearTimeout(tId);
+            done();
+          }
+        }, 50);
+      });
+
     const runIntroShow = async () => {
       if (isCancelled.current) return;
-      const pause = () => new Promise(res => setTimeout(res, 700));
 
       await speakAsync(t.intro1);
-      if (isCancelled.current) return;
+      if (isCancelled.current || skipToFinalRef.current) return;
       await pause();
+      if (isCancelled.current || skipToFinalRef.current) return;
 
       await speakAsync(`${t.intro2}${teamRightName}${t.teamSuffix}`);
-      if (isCancelled.current) return;
+      if (isCancelled.current || skipToFinalRef.current) return;
       await pause();
+      if (isCancelled.current || skipToFinalRef.current) return;
 
-      await speakAsync(`${getHype()} ${teamRight[0].countryName} ${t.from} ${(teamRight[0].displayName || teamRight[0].name)}!`);
-      playWhoosh();
-      Animated.spring(rightPlayer2X, { toValue: 0, friction: 3, useNativeDriver: true }).start();
-      await pause();
+      const singles = teamLeft.length === 1 && teamRight.length === 1;
 
-      await speakAsync(`${getHype()} ${teamRight[1].countryName} ${t.from} ${(teamRight[1].displayName || teamRight[1].name)}!`);
-      playWhoosh();
-      Animated.spring(rightPlayer1X, { toValue: 0, friction: 3, useNativeDriver: true }).start();
-      await pause();
+      if (!singles) {
+        await speakAsync(`${getHype()} ${teamRight[0].countryName} ${t.from} ${(teamRight[0].displayName || teamRight[0].name)}!`);
+        if (isCancelled.current || skipToFinalRef.current) return;
+        playWhoosh();
+        Animated.spring(rightPlayer2X, { toValue: 0, friction: 3, useNativeDriver: true }).start();
+        await pause();
+        if (isCancelled.current || skipToFinalRef.current) return;
+
+        await speakAsync(`${getHype()} ${teamRight[1].countryName} ${t.from} ${(teamRight[1].displayName || teamRight[1].name)}!`);
+        if (isCancelled.current || skipToFinalRef.current) return;
+        playWhoosh();
+        Animated.spring(rightPlayer1X, { toValue: 0, friction: 3, useNativeDriver: true }).start();
+        await pause();
+        if (isCancelled.current || skipToFinalRef.current) return;
+      } else {
+        await speakAsync(`${getHype()} ${teamRight[0].countryName} ${t.from} ${(teamRight[0].displayName || teamRight[0].name)}!`);
+        if (isCancelled.current || skipToFinalRef.current) return;
+        playWhoosh();
+        Animated.spring(rightPlayer1X, { toValue: 0, friction: 3, useNativeDriver: true }).start();
+        await pause();
+        if (isCancelled.current || skipToFinalRef.current) return;
+      }
 
       await speakAsync(`${t.opponents}${teamLeftName}${t.teamSuffix}`);
-      if (isCancelled.current) return;
+      if (isCancelled.current || skipToFinalRef.current) return;
       await pause();
+      if (isCancelled.current || skipToFinalRef.current) return;
 
-      await speakAsync(`${getHype()} ${teamLeft[1].countryName} ${t.from} ${(teamLeft[1].displayName || teamLeft[1].name)}!`);
-      playWhoosh();
-      Animated.spring(leftPlayer2X, { toValue: 0, friction: 3, useNativeDriver: true }).start();
-      await pause();
+      if (!singles) {
+        await speakAsync(`${getHype()} ${teamLeft[1].countryName} ${t.from} ${(teamLeft[1].displayName || teamLeft[1].name)}!`);
+        if (isCancelled.current || skipToFinalRef.current) return;
+        playWhoosh();
+        Animated.spring(leftPlayer2X, { toValue: 0, friction: 3, useNativeDriver: true }).start();
+        await pause();
+        if (isCancelled.current || skipToFinalRef.current) return;
 
-      await speakAsync(`${getHype()} ${teamLeft[0].countryName} ${t.from} ${(teamLeft[0].displayName || teamLeft[0].name)}!`);
-      playWhoosh();
-      Animated.spring(leftPlayer1X, { toValue: 0, friction: 3, useNativeDriver: true }).start();
-      await pause();
+        await speakAsync(`${getHype()} ${teamLeft[0].countryName} ${t.from} ${(teamLeft[0].displayName || teamLeft[0].name)}!`);
+        if (isCancelled.current || skipToFinalRef.current) return;
+        playWhoosh();
+        Animated.spring(leftPlayer1X, { toValue: 0, friction: 3, useNativeDriver: true }).start();
+        await pause();
+        if (isCancelled.current || skipToFinalRef.current) return;
+      } else {
+        await speakAsync(`${getHype()} ${teamLeft[0].countryName} ${t.from} ${(teamLeft[0].displayName || teamLeft[0].name)}!`);
+        if (isCancelled.current || skipToFinalRef.current) return;
+        playWhoosh();
+        Animated.spring(leftPlayer1X, { toValue: 0, friction: 3, useNativeDriver: true }).start();
+        await pause();
+        if (isCancelled.current || skipToFinalRef.current) return;
+      }
 
       if (!isCancelled.current) {
         setShowGo(true);
-        if (bgMusicRef.current) bgMusicRef.current.setVolumeAsync(0.99);
-        Animated.loop(
-          Animated.sequence([
-            Animated.timing(goButtonScale, { toValue: 1.15, duration: 600, useNativeDriver: true }),
-            Animated.timing(goButtonScale, { toValue: 1, duration: 600, useNativeDriver: true })
-          ])
-        ).start();
       }
     };
 
@@ -196,54 +265,104 @@ export default function MatchIntro({
     return () => {
       isCancelled.current = true;
       Speech.stop();
-      if (bgMusicRef.current) {
-        bgMusicRef.current.stopAsync();
-        bgMusicRef.current.unloadAsync();
-      }
+      goPulseRef.current?.stop();
+      goPulseRef.current = null;
+      disposeAudioPlayer(bgMusicRef.current);
+      bgMusicRef.current = null;
     };
-  }, []);
+  }, [teamLeft.length, teamRight.length]);
+
+  useEffect(() => {
+    if (!showGo) return;
+    if (bgMusicRef.current) bgMusicRef.current.volume = 0.99;
+    goPulseRef.current?.stop();
+    const loop = Animated.loop(
+      Animated.sequence([
+        Animated.timing(goButtonScale, { toValue: 1.15, duration: 600, useNativeDriver: true }),
+        Animated.timing(goButtonScale, { toValue: 1, duration: 600, useNativeDriver: true }),
+      ])
+    );
+    goPulseRef.current = loop;
+    loop.start();
+    return () => {
+      loop.stop();
+      if (goPulseRef.current === loop) goPulseRef.current = null;
+    };
+  }, [showGo, goButtonScale]);
 
   const handleFinish = () => {
     isCancelled.current = true;
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Heavy);
     Speech.stop();
-    if (bgMusicRef.current) { bgMusicRef.current.stopAsync(); bgMusicRef.current.unloadAsync(); }
-    if(onIntroFinish) onIntroFinish();
+    goPulseRef.current?.stop();
+    goPulseRef.current = null;
+    if (bgMusicRef.current) {
+      disposeAudioPlayer(bgMusicRef.current);
+      bgMusicRef.current = null;
+    }
+    if (onIntroFinish) onIntroFinish();
   };
 
   const handleCancel = () => {
     isCancelled.current = true;
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
     Speech.stop();
+    goPulseRef.current?.stop();
+    goPulseRef.current = null;
     if (bgMusicRef.current) {
-      bgMusicRef.current.stopAsync().catch(() => {});
-      bgMusicRef.current.unloadAsync().catch(() => {});
+      disposeAudioPlayer(bgMusicRef.current);
       bgMusicRef.current = null;
     }
     if (onIntroCancel) onIntroCancel();
   };
 
   const handleSkipIntro = () => {
-    isCancelled.current = true;
+    if (showGo) return;
+    skipToFinalRef.current = true;
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
     Speech.stop();
-    if (bgMusicRef.current) {
-      bgMusicRef.current.stopAsync().catch(() => {});
-      bgMusicRef.current.unloadAsync().catch(() => {});
-      bgMusicRef.current = null;
-    }
-    if (onIntroFinish) onIntroFinish();
+    const springs = isSinglesLayout
+      ? [
+          Animated.spring(rightPlayer1X, { toValue: 0, friction: 4, useNativeDriver: true }),
+          Animated.spring(leftPlayer1X, { toValue: 0, friction: 4, useNativeDriver: true }),
+        ]
+      : [
+          Animated.spring(rightPlayer2X, { toValue: 0, friction: 4, useNativeDriver: true }),
+          Animated.spring(rightPlayer1X, { toValue: 0, friction: 4, useNativeDriver: true }),
+          Animated.spring(leftPlayer2X, { toValue: 0, friction: 4, useNativeDriver: true }),
+          Animated.spring(leftPlayer1X, { toValue: 0, friction: 4, useNativeDriver: true }),
+        ];
+    Animated.parallel(springs).start(() => {
+      if (!isCancelled.current) setShowGo(true);
+    });
   };
 
-  const renderNameTag = (player: IntroPlayer, color: string, rotation: string, isInner = false) => (
-    <View style={[styles.nameTag, { transform: [{ rotate: rotation }] }, isInner && { marginTop: -110 }]}>
-      <Text style={[styles.nameText, { color: color }]} numberOfLines={1}>{player.displayName || player.name}</Text>
-      <View style={styles.tagDetails}>
-        <Text style={{ fontSize: 16 }}>{player.flag}</Text>
-        <Text style={styles.ageText}>{player.age}</Text>
+  const renderNameTag = (player: IntroPlayer, color: string, rotation: string, isInner = false) => {
+    const levelNum =
+      typeof player.padelLevel === 'number'
+        ? player.padelLevel
+        : parseFloat(String(player.padelLevel ?? ''));
+    const showLevel =
+      player.padelLevel !== undefined &&
+      player.padelLevel !== null &&
+      player.padelLevel !== '' &&
+      Number.isFinite(levelNum);
+    const lvTh = showLevel ? getLevelBadgeTheme(player.padelLevel!, rankT) : null;
+    return (
+      <View style={[styles.nameTag, { transform: [{ rotate: rotation }] }, isInner && { marginTop: -110 }]}>
+        <Text style={[styles.nameText, { color: color }]} numberOfLines={1}>
+          {player.displayName || player.name}
+        </Text>
+        <View style={styles.tagDetails}>
+          {lvTh ? (
+            <Text style={[styles.rankInTag, { color: lvTh.color }]}>{levelNum.toFixed(1)}</Text>
+          ) : null}
+          <Text style={styles.flagInTag}>{player.flag}</Text>
+          <Text style={styles.ageText}>{player.age}</Text>
+        </View>
       </View>
-    </View>
-  );
+    );
+  };
 
   const openPlayerDetail = (player: IntroPlayer) => {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
@@ -264,42 +383,9 @@ export default function MatchIntro({
 
   const renderCourtAvatar = (player: IntroPlayer, sizeKey: 'big' | 'small', imageExtraStyle: any = {}) => {
     const avatarStyle = sizeKey === 'big' ? styles.avatarBig : styles.avatarSmall;
-    const lvTh =
-      player?.padelLevel !== undefined && player?.padelLevel !== null
-        ? getLevelBadgeTheme(player.padelLevel, rankT)
-        : null;
-    const badgeFont = sizeKey === 'big' ? 11 : 9;
     return (
       <View style={{ position: 'relative' }}>
         <Image source={player.avatar as any} style={[avatarStyle, imageExtraStyle] as any} resizeMode="contain" />
-        {lvTh ? (
-          <View
-            style={{
-              position: 'absolute',
-              top: '50%',
-              right: -25,
-              transform: [{ translateY: -15 }],
-              zIndex: 10,
-              backgroundColor: '#111',
-              borderRadius: 10,
-              borderWidth: 2,
-              borderColor: lvTh.color,
-              paddingHorizontal: sizeKey === 'big' ? 6 : 4,
-              paddingVertical: 2,
-              shadowColor: lvTh.color,
-              shadowOffset: { width: 0, height: 0 },
-              shadowOpacity: 1,
-              shadowRadius: 5,
-              elevation: 4,
-              alignItems: 'center',
-              justifyContent: 'center',
-            }}
-          >
-            <Text style={{ color: lvTh.color, fontWeight: '900', fontSize: badgeFont }}>
-              {parseFloat(player.padelLevel as string).toFixed(1)}
-            </Text>
-          </View>
-        ) : null}
       </View>
     );
   };
@@ -309,13 +395,24 @@ export default function MatchIntro({
       <Pressable style={styles.backButton} onPress={handleCancel}>
         <Ionicons name="arrow-back" size={28} color="#fff" />
       </Pressable>
-      <Pressable style={styles.skipButton} onPress={handleSkipIntro} hitSlop={8}>
-        <Text style={styles.skipButtonText}>{t.skip}</Text>
-      </Pressable>
+      {!showGo ? (
+        <Pressable style={styles.skipButton} onPress={handleSkipIntro} hitSlop={8}>
+          <Text style={styles.skipButtonText}>{t.skip}</Text>
+        </Pressable>
+      ) : null}
 
       <View style={styles.teamNamesHeader} pointerEvents="none">
-        <Text style={styles.teamNameLeft}>{teamLeftName.toUpperCase()}</Text>
-        <Text style={styles.teamNameRight}>{teamRightName.toUpperCase()}</Text>
+        <View style={styles.teamNameColLeft}>
+          <Text style={styles.teamNameLeft} numberOfLines={1}>
+            {teamLeftName.toUpperCase()}
+          </Text>
+        </View>
+        <View style={styles.teamNamesCenterSpacer} />
+        <View style={styles.teamNameColRight}>
+          <Text style={styles.teamNameRight} numberOfLines={1}>
+            {teamRightName.toUpperCase()}
+          </Text>
+        </View>
       </View>
 
       <View style={styles.courtContainer} pointerEvents="none">
@@ -324,34 +421,52 @@ export default function MatchIntro({
 
       <View style={styles.centerStage}>
         <View style={styles.leftTeamContainer}>
-          <Animated.View style={[styles.playerWrap, styles.leftBack, { transform: [{ translateX: leftPlayer2X }] }]}>
-            <Pressable onPress={() => openPlayerDetail(teamLeft[1])}>
-              {renderCourtAvatar(teamLeft[1], 'small')}
-            </Pressable>
-            {renderNameTag(teamLeft[1], '#00d4ff', '-4deg', false)}
-          </Animated.View>
-          
-          <Animated.View style={[styles.playerWrap, styles.leftFront, { transform: [{ translateX: leftPlayer1X }] }]}>
+          {!isSinglesLayout ? (
+            <Animated.View style={[styles.playerWrap, styles.leftBack, { transform: [{ translateX: leftPlayer2X }] }]}>
+              <Pressable onPress={() => openPlayerDetail(teamLeft[1])}>
+                {renderCourtAvatar(teamLeft[1], 'small')}
+              </Pressable>
+              {renderNameTag(teamLeft[1], '#00d4ff', '-4deg', false)}
+            </Animated.View>
+          ) : null}
+
+          <Animated.View
+            style={[
+              styles.playerWrap,
+              styles.leftFront,
+              isSinglesLayout && styles.introSinglesSoloLeft,
+              { transform: [{ translateX: leftPlayer1X }] },
+            ]}
+          >
             <Pressable onPress={() => openPlayerDetail(teamLeft[0])}>
               {renderCourtAvatar(teamLeft[0], 'big')}
             </Pressable>
-            {renderNameTag(teamLeft[0], '#00d4ff', '-4deg', true)}
+            {renderNameTag(teamLeft[0], '#00d4ff', '-4deg', !isSinglesLayout)}
           </Animated.View>
         </View>
 
         <View style={styles.rightTeamContainer}>
-          <Animated.View style={[styles.playerWrap, styles.rightBack, { transform: [{ translateX: rightPlayer2X }] }]}>
-            <Pressable onPress={() => openPlayerDetail(teamRight[0])}>
-              {renderCourtAvatar(teamRight[0], 'small', { transform: [{ scaleX: -1 }] })}
-            </Pressable>
-            {renderNameTag(teamRight[0], '#ff3366', '4deg', false)}
-          </Animated.View>
+          {!isSinglesLayout ? (
+            <Animated.View style={[styles.playerWrap, styles.rightBack, { transform: [{ translateX: rightPlayer2X }] }]}>
+              <Pressable onPress={() => openPlayerDetail(teamRight[0])}>
+                {renderCourtAvatar(teamRight[0], 'small', { transform: [{ scaleX: -1 }] })}
+              </Pressable>
+              {renderNameTag(teamRight[0], '#ff3366', '4deg', false)}
+            </Animated.View>
+          ) : null}
 
-          <Animated.View style={[styles.playerWrap, styles.rightFront, { transform: [{ translateX: rightPlayer1X }] }]}>
-            <Pressable onPress={() => openPlayerDetail(teamRight[1])}>
-              {renderCourtAvatar(teamRight[1], 'big', { transform: [{ scaleX: -1 }] })}
+          <Animated.View
+            style={[
+              styles.playerWrap,
+              styles.rightFront,
+              isSinglesLayout && styles.introSinglesSoloRight,
+              { transform: [{ translateX: rightPlayer1X }] },
+            ]}
+          >
+            <Pressable onPress={() => openPlayerDetail(isSinglesLayout ? teamRight[0] : teamRight[1])}>
+              {renderCourtAvatar(isSinglesLayout ? teamRight[0] : teamRight[1], 'big', { transform: [{ scaleX: -1 }] })}
             </Pressable>
-            {renderNameTag(teamRight[1], '#ff3366', '4deg', true)}
+            {renderNameTag(isSinglesLayout ? teamRight[0] : teamRight[1], '#ff3366', '4deg', true)}
           </Animated.View>
         </View>
 
@@ -503,9 +618,40 @@ const styles = StyleSheet.create({
     fontWeight: '600',
     letterSpacing: 0.5,
   },
-  teamNamesHeader: { position: 'absolute', top: 40, width: '100%', flexDirection: 'row', justifyContent: 'space-between', paddingHorizontal: '12%', zIndex: 100 },
-  teamNameLeft: { color: '#00d4ff', fontSize: 30, fontWeight: '800', fontStyle: 'italic', textShadowColor: '#000', textShadowRadius: 10 },
-  teamNameRight: { color: '#ff3366', fontSize: 30, fontWeight: '800', fontStyle: 'italic', textShadowColor: '#000', textShadowRadius: 10 },
+  teamNamesHeader: {
+    position: 'absolute',
+    top: 40,
+    left: 0,
+    right: 0,
+    flexDirection: 'row',
+    justifyContent: 'center',
+    alignItems: 'flex-start',
+    paddingHorizontal: 6,
+    zIndex: 100,
+  },
+  teamNameColLeft: { flex: 1, alignItems: 'flex-end', paddingRight: 4, minWidth: 0 },
+  teamNamesCenterSpacer: { width: 88 },
+  teamNameColRight: { flex: 1, alignItems: 'flex-start', paddingLeft: 4, minWidth: 0 },
+  teamNameLeft: {
+    color: '#00d4ff',
+    fontSize: 28,
+    fontWeight: '800',
+    fontStyle: 'italic',
+    textShadowColor: '#000',
+    textShadowRadius: 10,
+    textAlign: 'right',
+    maxWidth: '100%',
+  },
+  teamNameRight: {
+    color: '#ff3366',
+    fontSize: 28,
+    fontWeight: '800',
+    fontStyle: 'italic',
+    textShadowColor: '#000',
+    textShadowRadius: 10,
+    textAlign: 'left',
+    maxWidth: '100%',
+  },
   courtContainer: { 
     position: 'absolute', width: '200%', height: '290%', top: '-100%', left: '-50%',
     transform: [{ perspective: 600 }, { rotateX: '70deg' }], 
@@ -520,17 +666,21 @@ const styles = StyleSheet.create({
   leftBack: { bottom: '38%', left: '3%', zIndex: 5 },
   rightFront: { bottom: '1%', left: '8%', zIndex: 10 },
   rightBack: { bottom: '38%', right: '3%', zIndex: 5 },
+  introSinglesSoloLeft: { bottom: '14%', right: '10%', zIndex: 12 },
+  introSinglesSoloRight: { bottom: '14%', left: '10%', zIndex: 12 },
   avatarBig: { width: 280, height: 380 }, 
   avatarSmall: { width: 155, height: 210, opacity: 0.9 },
   nameTag: { 
     backgroundColor: '#111', paddingVertical: 8, paddingHorizontal: 20, borderRadius: 8, 
     borderWidth: 2, borderColor: '#333', marginTop: -30, 
     shadowColor: '#000', shadowOpacity: 1, shadowRadius: 10, alignItems: 'center',
-    maxWidth: 160
+    maxWidth: 200
   },
-  nameText: { fontSize: 18, fontWeight: '900', textTransform: 'uppercase' },
-  tagDetails: { flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: 4 },
-  ageText: { color: '#aaa', fontSize: 13, fontWeight: 'bold' },
+  nameText: { fontSize: 13, fontWeight: '900', textTransform: 'uppercase' },
+  tagDetails: { flexDirection: 'row', alignItems: 'center', gap: 5, marginTop: 4, flexWrap: 'wrap', justifyContent: 'center' },
+  rankInTag: { fontSize: 11, fontWeight: '900', marginRight: 2 },
+  flagInTag: { fontSize: 15 },
+  ageText: { color: '#aaa', fontSize: 12, fontWeight: 'bold' },
   vsContainer: { position: 'absolute', alignSelf: 'center', zIndex: 100, marginTop: -20 },
   introVsDiamond: { width: 80, height: 80, backgroundColor: '#000', transform: [{ rotate: '45deg' }], justifyContent: 'center', alignItems: 'center', borderWidth: 2, borderColor: '#fff' },
   vsText: { color: '#ccff00', fontSize: 32, fontWeight: '900', fontStyle: 'italic', transform: [{ rotate: '-45deg' }] },

@@ -15,7 +15,7 @@ import {
 import { Ionicons } from '@expo/vector-icons';
 import * as Haptics from 'expo-haptics';
 // @ts-ignore
-import { matchScreenI18n } from '../screens/MatchScreen';
+import { matchScreenI18n } from '../i18n/matchScreen';
 // @ts-ignore
 import {
   SCOREBOARD_BG_COLORS,

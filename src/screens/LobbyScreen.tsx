@@ -20,16 +20,24 @@ import Constants from 'expo-constants';
 
 import { auth, db, storage, app } from '../services/firebase'; 
 import LanguageFlagPicker, { LanguageCode } from '../components/LanguageFlagPicker';
-// @ts-ignore
-import { useTheme, useThemeSetter, themeColors } from '../context/ThemeContext';
+import { useTheme, useThemeSetter } from '../context/ThemeContext';
+import { useAppThemeColors } from '../theme/useAppThemeColors';
+import { useSportMode, useSportModeSetter } from '../context/SportModeContext';
+import type { SportMode } from '../constants/sportMode';
 import UserDetailModal, { getLevelBadgeTheme } from '../components/UserDetailModal';
 import LevelAssessmentModal from '../components/LevelAssessmentModal';
-// @ts-ignore
 import { LEVEL_ASSESSMENT_I18N } from '../i18n/levelAssessment';
 // @ts-ignore
 import { mergeAllUserMatchSettings } from '../utils/matchUserSettings';
 import { findAchievementDefById, celebrationAchievementTitle } from '../utils/achievements';
 import { LobbyPersonalizationDefaultsModal, LobbyRemoteDefaultsModal } from '../components/LobbyMatchDefaultsModals';
+import { lobbyScreenI18n } from '../i18n/lobbyScreen';
+import { COUNTRIES } from '../constants/countries';
+import CountryWheelPicker from '../components/CountryWheelPicker';
+import LobbySocialTabContent from '../components/LobbySocialTabContent';
+import { useAssessmentCheck } from '../hooks/useAssessmentCheck';
+import { normalizeUserProfileFromFirestore, pickActiveSportStats } from '../utils/normalizeUserProfileFromFirestore';
+import { commitSportAssessmentResult } from '../utils/sportAssessmentFirestore';
 
 const PAST_MATCHES_STORAGE_KEY = '@padel_pastMatches';
 const LEADERBOARD_DEFAULT_AVATAR = 'https://cdn-icons-png.flaticon.com/512/4128/4128176.png';
@@ -88,7 +96,7 @@ function getHistorySafeDuration(m: any) {
   return lastAction - m.startTime;
 }
 
-function renderHistorySetScores(m: any) {
+function renderHistorySetScores(m: any, blueTint: string, redTint: string) {
   const sets: any[] = [];
   if (!m.pointLog) return null;
   m.pointLog.forEach((entry: any, idx: number) => {
@@ -102,208 +110,14 @@ function renderHistorySetScores(m: any) {
     <View style={{ flexDirection: 'row', gap: 10, marginBottom: 4 }}>
       {sets.map((set, i) => (
         <View key={i} style={{ flexDirection: 'row', alignItems: 'center' }}>
-          <Text style={{ color: 'rgba(0, 212, 255, 0.6)', fontWeight: '700', fontSize: 13 }}>{set.l}</Text>
+          <Text style={{ color: blueTint, fontWeight: '700', fontSize: 13, opacity: 0.85 }}>{set.l}</Text>
           <Text style={{ color: '#555', fontWeight: '700', fontSize: 13, marginHorizontal: 2 }}>-</Text>
-          <Text style={{ color: 'rgba(255, 51, 102, 0.6)', fontWeight: '700', fontSize: 13 }}>{set.r}</Text>
+          <Text style={{ color: redTint, fontWeight: '700', fontSize: 13, opacity: 0.85 }}>{set.r}</Text>
         </View>
       ))}
     </View>
   );
 }
-
-const LOBBY_I18N: Record<string, any> = {
-  en: {
-    welcome: 'Welcome,', startLiveStream: 'Start Live Stream', startLiveStreamDesc: 'Create a room and broadcast the match score to other devices in real time. (You have control)', createRoom: 'Create Room (Host)', createShort: 'Create',
-    watchLive: 'Watch Live Match', watchLiveDesc: 'Enter the 8-digit code of your friend\'s match to follow the score live.', join: 'Join', codePlaceholder: 'CODE',
-    playOffline: 'Play Offline (Classic)', logout: 'Log out', socialNetwork: 'Social',
-    logoutConfirmTitle: 'Log out?', logoutConfirmMessage: 'Are you sure you want to log out? You will be taken to the login screen.', cancel: 'Cancel', confirm: 'Log out', logoutError: 'Could not log out.',
-    padelNetwork: 'Padel Network', myFriends: 'My Friends', requests: 'Requests', searchPlayer: 'Search Player',
-    noFriends: 'No friends yet.', noRequests: 'No pending requests.', requestHistory: 'Request History', sentRequests: 'Sent Requests',
-    accepted: 'Accepted', rejected: 'Rejected', sendRequest: 'Send Request', searchPlaceholder: 'Name (min 4 chars) or Email',
-    noResults: 'No results found.', warning: 'Warning', error: 'Error', info: 'Info', success: 'Success', roomCodeInvalid: 'Please enter a valid 8-digit room code.',
-    searchMinChars: 'Please enter at least 4 characters to search.', searchError: 'Something went wrong while searching.',
-    alreadyFriend: 'This user is already your friend.', alreadyAction: 'You have already taken action on this user (Sent or Rejected).', pendingFromThem: 'This user has already sent you a request. You can accept from the Requests tab.',
-    requestSent: 'Friend request sent!', requestAcceptError: 'Could not accept request. Please try again.',
-    friendsNowFormat: 'You are now friends with %s!',
-    updateProfileTitle: 'Update Profile', updateProfileDesc: 'Edit your player card details', save: 'Save', usernameTaken: 'This username is already taken.', profileUpdated: 'Profile updated successfully.',
-    fullName: 'Full Name', age: 'Age', gender: 'Gender', country: 'Country', male: 'Male', female: 'Female', username: 'Username', activeMatches: 'Active Matches', watch: 'Watch',
-    tabLobby: 'Lobby', tabLeaderboard: 'Rankings', tabHistory: 'History', tabSettings: 'Settings',
-    noRecentMatches: 'No recent matches', incompleteMatch: 'Incomplete', continueMatch: 'Continue match', deleteMatch: 'Delete match',
-    wins: 'WINS!', blue: 'Blue', red: 'Red', delete: 'Delete', recentMatchesTitle: 'Recent matches',
-    settingsTitle: 'Settings', personalizationDefaults: 'Personalization defaults', remoteDefaults: 'Remote defaults',
-    settingsSignInToSync: 'Sign in to save match defaults to the cloud.',
-    filterGlobal: 'Global', filterCountry: 'Country', filterCity: 'City',
-    locationPermission: 'We need your location to show local rankings.',
-    leaderboardEmpty: 'No ranked players in this list yet.',
-    leaderboardSignIn: 'Sign in to view rankings.',
-    leaderboardEmptyArea: 'No players found in this area yet.',
-    leaderboardEmptyCta: 'Be the first to play a match!',
-    leaderboardGlobalPlayer: 'Global Player',
-    leaderboardPlayer: 'Player',
-  },
-  es: {
-    welcome: 'Bienvenido,', startLiveStream: 'Iniciar transmisión', startLiveStreamDesc: 'Crea una sala y transmite el marcador en tiempo real. (Tú controlas)', createRoom: 'Crear sala (Host)', createShort: 'Crear',
-    watchLive: 'Ver partido en vivo', watchLiveDesc: 'Introduce el código de 8 dígitos del partido para seguir el marcador en vivo.', join: 'Unirse', codePlaceholder: 'CÓDIGO',
-    playOffline: 'Jugar sin conexión (Clásico)', logout: 'Cerrar', socialNetwork: 'Social',
-    logoutConfirmTitle: '¿Cerrar sesión?', logoutConfirmMessage: '¿Seguro que quieres cerrar sesión? Volverás a la pantalla de inicio.', cancel: 'Cancelar', confirm: 'Cerrar sesión', logoutError: 'No se pudo cerrar sesión.',
-    padelNetwork: 'Red Padel', myFriends: 'Mis amigos', requests: 'Solicitudes', searchPlayer: 'Buscar jugador',
-    noFriends: 'Aún no tienes amigos.', noRequests: 'No hay solicitudes pendientes.', requestHistory: 'Historial', sentRequests: 'Enviadas',
-    accepted: 'Aceptado', rejected: 'Rechazado', sendRequest: 'Enviar solicitud', searchPlaceholder: 'Nombre (mín. 4 caracteres) o correo',
-    noResults: 'No se encontraron resultados.', warning: 'Aviso', error: 'Error', info: 'Info', success: 'Éxito', roomCodeInvalid: 'Introduce un código de sala de 8 dígitos.',
-    searchMinChars: 'Introduce al menos 4 caracteres para buscar.', searchError: 'Error al buscar.',
-    alreadyFriend: 'Este usuario ya es tu amigo.', alreadyAction: 'Ya has actuado con este usuario.', pendingFromThem: 'Este usuario ya te envió una solicitud. Acéptala en Solicitudes.',
-    requestSent: '¡Solicitud enviada!', requestAcceptError: 'No se pudo aceptar. Intenta de nuevo.',
-    friendsNowFormat: '¡Ya sois amigos con %s!',
-    updateProfileTitle: 'Actualizar Perfil', updateProfileDesc: 'Edita los detalles de tu tarjeta', save: 'Guardar', usernameTaken: 'Este nombre ya está en uso.', profileUpdated: 'Perfil actualizado con éxito.',
-    fullName: 'Nombre completo', age: 'Edad', gender: 'Género', country: 'País', male: 'Hombre', female: 'Mujer', username: 'Usuario', activeMatches: 'Partidos Activos', watch: 'Ver',
-    tabLobby: 'Lobby', tabLeaderboard: 'Ranking', tabHistory: 'Historial', tabSettings: 'Ajustes',
-    noRecentMatches: 'No hay partidos recientes', incompleteMatch: 'Incompleto', continueMatch: 'Continuar partido', deleteMatch: 'Eliminar partido',
-    wins: '¡GANA!', blue: 'Azul', red: 'Rojo', delete: 'Eliminar', recentMatchesTitle: 'Partidos recientes',
-    settingsTitle: 'Ajustes', personalizationDefaults: 'Valores de personalización', remoteDefaults: 'Valores del mando',
-    settingsSignInToSync: 'Inicia sesión para guardar los valores por defecto.',
-    filterGlobal: 'Mundial', filterCountry: 'País', filterCity: 'Ciudad',
-    locationPermission: 'Necesitamos tu ubicación para los rankings locales.',
-    leaderboardEmpty: 'Aún no hay jugadores clasificados en esta lista.',
-    leaderboardSignIn: 'Inicia sesión para ver el ranking.',
-    leaderboardEmptyArea: 'Aún no hay jugadores en esta zona.',
-    leaderboardEmptyCta: '¡Sé el primero en jugar un partido!',
-    leaderboardGlobalPlayer: 'Jugador global',
-    leaderboardPlayer: 'Jugador',
-  },
-  tr: {
-    welcome: 'Hoş Geldin,', startLiveStream: 'Canlı Yayın Başlat', startLiveStreamDesc: 'Bir oda kur ve maçın skorunu diğer cihazlara anlık olarak yayınla. (Kumanda sende olur)', createRoom: 'Oda Kur (Host)', createShort: 'Oda Kur',
-    watchLive: 'Canlı Maç İzle', watchLiveDesc: 'Arkadaşının kurduğu maçın 8 haneli kodunu girerek skoru canlı takip et.', join: 'Katıl', codePlaceholder: 'KOD',
-    playOffline: 'Çevrimdışı Oyna (Klasik)', logout: 'Çıkış', socialNetwork: 'Sosyal',
-    logoutConfirmTitle: 'Çıkış yapılsın mı?', logoutConfirmMessage: 'Çıkış yapmak istediğinize emin misiniz? Giriş ekranına yönlendirileceksiniz.', cancel: 'İptal', confirm: 'Çıkış Yap', logoutError: 'Çıkış yapılamadı.',
-    padelNetwork: 'Padel Ağı', myFriends: 'Arkadaşlarım', requests: 'İstekler', searchPlayer: 'Oyuncu Ara',
-    noFriends: 'Henüz arkadaşınız yok.', noRequests: 'Bekleyen istek yok.', requestHistory: 'Geçmiş İstekler', sentRequests: 'Son Gönderilen İstekler',
-    accepted: 'Kabul Edildi', rejected: 'Reddedildi', sendRequest: 'İstek Gönder', searchPlaceholder: 'Ad (En az 4 harf) veya E-posta',
-    noResults: 'Sonuç bulunamadı.', warning: 'Uyarı', error: 'Hata', info: 'Bilgi', success: 'Başarılı', roomCodeInvalid: 'Lütfen 8 haneli geçerli bir oda kodu girin.',
-    searchMinChars: 'Lütfen arama yapmak için en az 4 karakter girin.', searchError: 'Arama sırasında bir sorun oluştu.',
-    alreadyFriend: 'Bu kullanıcı zaten arkadaşınız.', alreadyAction: 'Bu kullanıcıya daha önce bir işlem yaptınız (Gönderildi veya Reddedildi).', pendingFromThem: 'Bu kullanıcı size zaten istek göndermiş. İstekler sekmesinden kabul edebilirsiniz.',
-    requestSent: 'Arkadaşlık isteği gönderildi!', requestAcceptError: 'İstek kabul edilemedi. Lütfen tekrar deneyin.',
-    friendsNowFormat: '%s ile artık arkadaşsınız!',
-    updateProfileTitle: 'Profili Güncelle', updateProfileDesc: 'Oyuncu kartı detaylarını düzenle', save: 'Kaydet', usernameTaken: 'Bu kullanıcı adı zaten alınmış.', profileUpdated: 'Profil başarıyla güncellendi.',
-    fullName: 'Ad Soyad', age: 'Yaş', gender: 'Cinsiyet', country: 'Ülke', male: 'Erkek', female: 'Kadın', username: 'Kullanıcı Adı', activeMatches: 'Aktif Maçlarım', watch: 'İzle',
-    tabLobby: 'Lobi', tabLeaderboard: 'Sıralama', tabHistory: 'Geçmiş', tabSettings: 'Ayarlar',
-    noRecentMatches: 'Henüz kayıtlı maç yok', incompleteMatch: 'Yarım kalan', continueMatch: 'Maça devam', deleteMatch: 'Maçı sil',
-    wins: 'KAZANDI!', blue: 'Mavi', red: 'Kırmızı', delete: 'Sil', recentMatchesTitle: 'Geçmiş maçlar',
-    settingsTitle: 'Ayarlar', personalizationDefaults: 'Kişiselleştirme varsayılanları', remoteDefaults: 'Kumanda varsayılanları',
-    settingsSignInToSync: 'Varsayılanları kaydetmek için giriş yap.',
-    filterGlobal: 'Küresel', filterCountry: 'Ülke', filterCity: 'Şehir',
-    locationPermission: 'Yerel sıralamalar için konum iznine ihtiyacımız var.',
-    leaderboardEmpty: 'Bu listede henüz sıralanmış oyuncu yok.',
-    leaderboardSignIn: 'Sıralamayı görmek için giriş yapın.',
-    leaderboardEmptyArea: 'Bu bölgede henüz oyuncu yok.',
-    leaderboardEmptyCta: 'İlk maçı sen oyna!',
-    leaderboardGlobalPlayer: 'Küresel oyuncu',
-    leaderboardPlayer: 'Oyuncu',
-  },
-};
-
-const COUNTRIES = [
-    { code: 'DE', name: { en: 'Germany', es: 'Alemania', tr: 'Almanya' }, flag: '🇩🇪' },
-    { code: 'US', name: { en: 'United States', es: 'Estados Unidos', tr: 'Amerika Birleşik Devletleri' }, flag: '🇺🇸' },
-    { code: 'AD', name: { en: 'Andorra', es: 'Andorra', tr: 'Andorra' }, flag: '🇦🇩' },
-    { code: 'AR', name: { en: 'Argentina', es: 'Argentina', tr: 'Arjantin' }, flag: '🇦🇷' },
-    { code: 'AL', name: { en: 'Albania', es: 'Albania', tr: 'Arnavutluk' }, flag: '🇦🇱' },
-    { code: 'AU', name: { en: 'Australia', es: 'Australia', tr: 'Avustralya' }, flag: '🇦🇺' },
-    { code: 'AT', name: { en: 'Austria', es: 'Austria', tr: 'Avusturya' }, flag: '🇦🇹' },
-    { code: 'BE', name: { en: 'Belgium', es: 'Bélgica', tr: 'Belçika' }, flag: '🇧🇪' },
-    { code: 'BY', name: { en: 'Belarus', es: 'Bielorrusia', tr: 'Belarus' }, flag: '🇧🇾' },
-    { code: 'GB', name: { en: 'United Kingdom', es: 'Reino Unido', tr: 'Birleşik Krallık' }, flag: '🇬🇧' },
-    { code: 'BA', name: { en: 'Bosnia & Herzegovina', es: 'Bosnia y Herzegovina', tr: 'Bosna-Hersek' }, flag: '🇧🇦' },
-    { code: 'BR', name: { en: 'Brazil', es: 'Brasil', tr: 'Brezilya' }, flag: '🇧🇷' },
-    { code: 'BG', name: { en: 'Bulgaria', es: 'Bulgaria', tr: 'Bulgaristan' }, flag: '🇧🇬' },
-    { code: 'CZ', name: { en: 'Czechia', es: 'Chequia', tr: 'Çekya' }, flag: '🇨🇿' },
-    { code: 'CN', name: { en: 'China', es: 'China', tr: 'Çin' }, flag: '🇨🇳' },
-    { code: 'DK', name: { en: 'Denmark', es: 'Dinamarca', tr: 'Danimarka' }, flag: '🇩🇰' },
-    { code: 'ID', name: { en: 'Indonesia', es: 'Indonesia', tr: 'Endonezya' }, flag: '🇮🇩' },
-    { code: 'EE', name: { en: 'Estonia', es: 'Estonia', tr: 'Estonya' }, flag: '🇪🇪' },
-    { code: 'FI', name: { en: 'Finland', es: 'Finlandia', tr: 'Finlandiya' }, flag: '🇫🇮' },
-    { code: 'FR', name: { en: 'France', es: 'Francia', tr: 'Fransa' }, flag: '🇫🇷' },
-    { code: 'KR', name: { en: 'South Korea', es: 'Corea del Sur', tr: 'Güney Kore' }, flag: '🇰🇷' },
-    { code: 'IN', name: { en: 'India', es: 'India', tr: 'Hindistan' }, flag: '🇮🇳' },
-    { code: 'NL', name: { en: 'Netherlands', es: 'Países Bajos', tr: 'Hollanda' }, flag: '🇳🇱' },
-    { code: 'HR', name: { en: 'Croatia', es: 'Croacia', tr: 'Hırvatistan' }, flag: '🇭🇷' },
-    { code: 'IE', name: { en: 'Ireland', es: 'Irlanda', tr: 'İrlanda' }, flag: '🇮🇪' },
-    { code: 'ES', name: { en: 'Spain', es: 'España', tr: 'İspanya' }, flag: '🇪🇸' },
-    { code: 'SE', name: { en: 'Sweden', es: 'Suecia', tr: 'İsveç' }, flag: '🇸🇪' },
-    { code: 'CH', name: { en: 'Switzerland', es: 'Suiza', tr: 'İsviçre' }, flag: '🇨🇭' },
-    { code: 'IT', name: { en: 'Italy', es: 'Italia', tr: 'İtalya' }, flag: '🇮🇹' },
-    { code: 'IS', name: { en: 'Iceland', es: 'Islandia', tr: 'İzlanda' }, flag: '🇮🇸' },
-    { code: 'JP', name: { en: 'Japan', es: 'Japón', tr: 'Japonya' }, flag: '🇯🇵' },
-    { code: 'CA', name: { en: 'Canada', es: 'Canadá', tr: 'Kanada' }, flag: '🇨🇦' },
-    { code: 'ME', name: { en: 'Montenegro', es: 'Montenegro', tr: 'Karadağ' }, flag: '🇲🇪' },
-    { code: 'XK', name: { en: 'Kosovo', es: 'Kosovo', tr: 'Kosova' }, flag: '🇽🇰' },
-    { code: 'LV', name: { en: 'Latvia', es: 'Letonia', tr: 'Letonya' }, flag: '🇱🇻' },
-    { code: 'LI', name: { en: 'Liechtenstein', es: 'Liechtenstein', tr: 'Liechtenstein' }, flag: '🇱🇮' },
-    { code: 'LT', name: { en: 'Lithuania', es: 'Lituania', tr: 'Litvanya' }, flag: '🇱🇹' },
-    { code: 'LU', name: { en: 'Luxembourg', es: 'Luxemburgo', tr: 'Lüksemburg' }, flag: '🇱🇺' },
-    { code: 'HU', name: { en: 'Hungary', es: 'Hungría', tr: 'Macaristan' }, flag: '🇭🇺' },
-    { code: 'MK', name: { en: 'North Macedonia', es: 'Macedonia del Norte', tr: 'Kuzey Makedonya' }, flag: '🇲🇰' },
-    { code: 'MT', name: { en: 'Malta', es: 'Malta', tr: 'Malta' }, flag: '🇲🇹' },
-    { code: 'MX', name: { en: 'Mexico', es: 'México', tr: 'Meksika' }, flag: '🇲🇽' },
-    { code: 'MD', name: { en: 'Moldova', es: 'Moldova', tr: 'Moldova' }, flag: '🇲🇩' },
-    { code: 'MC', name: { en: 'Monaco', es: 'Mónaco', tr: 'Monako' }, flag: '🇲🇨' },
-    { code: 'NO', name: { en: 'Norway', es: 'Noruega', tr: 'Norveç' }, flag: '🇳🇴' },
-    { code: 'PL', name: { en: 'Poland', es: 'Polonia', tr: 'Polonya' }, flag: '🇵🇱' },
-    { code: 'PT', name: { en: 'Portugal', es: 'Portugal', tr: 'Portekiz' }, flag: '🇵🇹' },
-    { code: 'RO', name: { en: 'Romania', es: 'Rumanía', tr: 'Romanya' }, flag: '🇷🇴' },
-    { code: 'RU', name: { en: 'Russia', es: 'Rusia', tr: 'Rusya' }, flag: '🇷🇺' },
-    { code: 'SM', name: { en: 'San Marino', es: 'San Marino', tr: 'San Marino' }, flag: '🇸🇲' },
-    { code: 'SA', name: { en: 'Saudi Arabia', es: 'Arabia Saudita', tr: 'Suudi Arabistan' }, flag: '🇸🇦' },
-    { code: 'RS', name: { en: 'Serbia', es: 'Serbia', tr: 'Sırbistan' }, flag: '🇷🇸' },
-    { code: 'SK', name: { en: 'Slovakia', es: 'Eslovaquia', tr: 'Slovakya' }, flag: '🇸🇰' },
-    { code: 'SI', name: { en: 'Slovenia', es: 'Eslovenia', tr: 'Slovenya' }, flag: '🇸🇮' },
-    { code: 'TR', name: { en: 'Turkey', es: 'Turquía', tr: 'Türkiye' }, flag: '🇹🇷' },
-    { code: 'UA', name: { en: 'Ukraine', es: 'Ucrania', tr: 'Ukrayna' }, flag: '🇺🇦' },
-    { code: 'VA', name: { en: 'Vatican City', es: 'Ciudad del Vaticano', tr: 'Vatikan' }, flag: '🇻🇦' },
-    { code: 'GR', name: { en: 'Greece', es: 'Grecia', tr: 'Yunanistan' }, flag: '🇬🇷' },
-    { code: 'OTHER', name: { en: 'Other', es: 'Otro', tr: 'Diğer' }, flag: '🏳️' }
-];
-
-interface CountryWheelPickerProps {
-  data: typeof COUNTRIES;
-  onSelect: (code: string) => void;
-  language: string;
-}
-const CountryWheelPicker = ({ data, onSelect, language }: CountryWheelPickerProps) => {
-  const ITEM_HEIGHT = 42; 
-  const scrollY = React.useRef(new Animated.Value(0)).current;
-
-  return (
-    <View style={{ height: 210, width: '100%', alignSelf: 'center', overflow: 'hidden', marginVertical: 5 }}>
-      <View style={{ position: 'absolute', top: 84, height: 42, width: '100%', borderTopWidth: 1, borderBottomWidth: 1, borderColor: '#00d4ff', backgroundColor: 'rgba(0, 212, 255, 0.05)', borderRadius: 8 }} pointerEvents="none" />
-      <Animated.FlatList
-        data={data}
-        keyExtractor={item => item.code}
-        snapToInterval={ITEM_HEIGHT}
-        decelerationRate="fast"
-        showsVerticalScrollIndicator={false}
-        bounces={false}
-        onScroll={Animated.event([{ nativeEvent: { contentOffset: { y: scrollY } } }], { useNativeDriver: true })}
-        contentContainerStyle={{ paddingVertical: 84 }}
-        renderItem={({ item, index }: any) => {
-          const inputRange = [(index - 2) * ITEM_HEIGHT, (index - 1) * ITEM_HEIGHT, index * ITEM_HEIGHT, (index + 1) * ITEM_HEIGHT, (index + 2) * ITEM_HEIGHT];
-          const scale = scrollY.interpolate({ inputRange, outputRange: [0.8, 0.9, 1.1, 0.9, 0.8], extrapolate: 'clamp' });
-          const opacity = scrollY.interpolate({ inputRange, outputRange: [0.3, 0.6, 1, 0.6, 0.3], extrapolate: 'clamp' });
-          
-          const displayName = (item.name as any)[language] || item.name.en;
-
-          return (
-            <Animated.View style={{ height: ITEM_HEIGHT, flexDirection: 'row', alignItems: 'center', transform: [{ scale }], opacity, paddingHorizontal: 10 }}>
-              <Pressable style={{ flex: 1, alignItems: 'center', justifyContent: 'center', flexDirection: 'row', gap: 10 }} onPress={() => onSelect(item.code)}>
-                <Text style={{ fontSize: 24 }}>{item.flag}</Text>
-                <Text style={{ color: '#ffffff', fontSize: 16, fontWeight: '700' }}>{displayName}</Text>
-              </Pressable>
-            </Animated.View>
-          );
-        }}
-      />
-    </View>
-  );
-};
 
 export interface LobbyScreenProps {
   navigation: any;
@@ -380,7 +194,6 @@ export default function LobbyScreen({ navigation, route }: LobbyScreenProps) {
   const [roomCode, setRoomCode] = useState<string>('');
   const [language, setLanguage] = useState<string>('tr');
 
-  const [socialModalVisible, setSocialModalVisible] = useState<boolean>(false);
   const [socialTab, setSocialTab] = useState<string>('friends'); 
   const [searchText, setSearchText] = useState<string>('');
   const [searchResults, setSearchResults] = useState<any[]>([]);
@@ -417,9 +230,12 @@ export default function LobbyScreen({ navigation, route }: LobbyScreenProps) {
   const [generatingAvatar, setGeneratingAvatar] = useState<boolean>(false);
   const [myPadelLevel, setMyPadelLevel] = useState<number | string | null>(null);
 
-  const [levelAssessmentCompleted, setLevelAssessmentCompleted] = useState<boolean | null>(null);
+  const [hasCompletedPadelAssessment, setHasCompletedPadelAssessment] = useState<boolean | null>(null);
+  const [hasCompletedTennisAssessment, setHasCompletedTennisAssessment] = useState<boolean | null>(null);
   const [levelAssessmentModalVisible, setLevelAssessmentModalVisible] = useState<boolean>(false);
   const assessmentAutoShownRef = useRef<boolean>(false);
+  const assessmentTargetSportRef = useRef<'padel' | 'tennis'>('padel');
+  const lastProfileNormRef = useRef<ReturnType<typeof normalizeUserProfileFromFirestore> | null>(null);
 
   const [activeTab, setActiveTab] = useState<string>('lobby');
   const [pastMatches, setPastMatches] = useState<any[]>([]);
@@ -472,11 +288,22 @@ export default function LobbyScreen({ navigation, route }: LobbyScreenProps) {
     }
   }, [aiAvatarUrl]);
 
-  const t = LOBBY_I18N[language] || LOBBY_I18N.tr;
+  const t = lobbyScreenI18n[language] || lobbyScreenI18n.tr;
   const assessmentT = LEVEL_ASSESSMENT_I18N[language] || LEVEL_ASSESSMENT_I18N.en;
   const theme = useTheme();
-  const setTheme = useThemeSetter() as any;
-  const colors = themeColors[theme];
+  const setTheme = useThemeSetter();
+  const colors = useAppThemeColors();
+  const sportMode = useSportMode();
+  const setSportMode = useSportModeSetter();
+  const sportModeRef = useRef(sportMode);
+  sportModeRef.current = sportMode;
+
+  const assessmentGate = useAssessmentCheck({
+    sportMode,
+    hasCompletedPadelAssessment,
+    hasCompletedTennisAssessment,
+    isAuthenticated: !!auth.currentUser,
+  });
 
   const lobbyProfileBadgeTheme = React.useMemo(() => {
     if (myPadelLevel === undefined || myPadelLevel === null) return null;
@@ -533,23 +360,27 @@ export default function LobbyScreen({ navigation, route }: LobbyScreenProps) {
 
   const lobbyDisplayName = editUsername || auth.currentUser?.displayName || 'Player';
 
-  const renderLobbyMiniXpBar = () => (
-    <View style={{ marginTop: 8, width: '100%', flexDirection: 'row', alignItems: 'center', gap: 8 }} pointerEvents="none">
-      <Text style={{ color: '#ccff00', fontSize: 11, fontWeight: '900', letterSpacing: 0.5 }}>Lvl {miniXpSafe.level}</Text>
-      <View
-        style={{
-          flex: 1,
-          minWidth: 0,
-          height: 4,
-          borderRadius: 2,
-          backgroundColor: 'rgba(255,255,255,0.1)',
-          overflow: 'hidden',
-        }}
-      >
-        <View style={{ width: `${miniXpSafe.pct}%`, height: '100%', backgroundColor: '#00d4ff', borderRadius: 2 }} />
+  const renderLobbyMiniXpBar = () => {
+    const lvlLabelColor = theme === 'light' ? '#0f172a' : '#ccff00';
+    const trackBg = theme === 'light' ? 'rgba(15, 23, 42, 0.14)' : 'rgba(255,255,255,0.1)';
+    return (
+      <View style={{ marginTop: 8, width: '100%', flexDirection: 'row', alignItems: 'center', gap: 8 }} pointerEvents="none">
+        <Text style={{ color: lvlLabelColor, fontSize: 11, fontWeight: '900', letterSpacing: 0.5 }}>Lvl {miniXpSafe.level}</Text>
+        <View
+          style={{
+            flex: 1,
+            minWidth: 0,
+            height: 4,
+            borderRadius: 2,
+            backgroundColor: trackBg,
+            overflow: 'hidden',
+          }}
+        >
+          <View style={{ width: `${miniXpSafe.pct}%`, height: '100%', backgroundColor: colors.primary, borderRadius: 2 }} />
+        </View>
       </View>
-    </View>
-  );
+    );
+  };
 
   const getFlag = (code: string) => COUNTRIES.find(c => c.code === code)?.flag || '🏳️';
 
@@ -604,7 +435,7 @@ export default function LobbyScreen({ navigation, route }: LobbyScreenProps) {
               ? String(item.country)
               : t.leaderboardGlobalPlayer;
 
-      const cardBg = theme === 'dark' ? '#1a1a1a' : colors.card || '#ffffff';
+      const cardBg = colors.card;
       const avatarBorder = theme === 'dark' ? '#333333' : colors.border;
       const avatarUri = item.aiAvatarUrl || item.avatarUrl || item.photoURL || LEADERBOARD_DEFAULT_AVATAR;
       const displayName = item.username || item.displayName || item.fullName || item.name || t.leaderboardPlayer;
@@ -644,13 +475,8 @@ export default function LobbyScreen({ navigation, route }: LobbyScreenProps) {
             marginHorizontal: 15,
             padding: 12,
             borderRadius: 15,
-            borderWidth: isFirst ? 1 : 0,
-            borderColor: isFirst ? '#FFD700' : 'transparent',
-            shadowColor: isFirst ? '#FFD700' : '#000',
-            shadowOffset: { width: 0, height: isFirst ? 0 : 2 },
-            shadowOpacity: isFirst ? 0.35 : theme === 'dark' ? 0 : 0.06,
-            shadowRadius: isFirst ? 10 : 4,
-            elevation: isFirst ? 6 : 2,
+            borderWidth: isFirst ? 2 : 1,
+            borderColor: isFirst ? '#FFD700' : theme === 'dark' ? 'rgba(255,255,255,0.08)' : 'rgba(0,0,0,0.06)',
             opacity: pressed ? 0.92 : 1,
           })}
         >
@@ -682,17 +508,12 @@ export default function LobbyScreen({ navigation, route }: LobbyScreenProps) {
               paddingVertical: 6,
               borderRadius: 12,
               borderWidth: 1,
-              borderColor: hasLevel ? badgeTheme.color : '#00ffff',
+              borderColor: hasLevel ? badgeTheme.color : colors.primary,
               minWidth: 50,
               alignItems: 'center',
-              shadowColor: hasLevel ? badgeTheme.color : '#00ffff',
-              shadowOffset: { width: 0, height: 0 },
-              shadowOpacity: 0.35,
-              shadowRadius: 6,
-              elevation: 4,
             }}
           >
-            <Text style={{ color: hasLevel ? badgeTheme.color : '#00ffff', fontWeight: '900', fontSize: 16 }}>
+            <Text style={{ color: hasLevel ? badgeTheme.color : colors.primary, fontWeight: '900', fontSize: 16 }}>
               {hasLevel ? lvl.toFixed(1) : 'NR'}
             </Text>
           </View>
@@ -848,8 +669,13 @@ export default function LobbyScreen({ navigation, route }: LobbyScreenProps) {
         if (document.exists()) {
             const data = document.data();
 
-            setLevelAssessmentCompleted(data.levelAssessmentCompleted === true);
-            setMyPadelLevel(data.padelLevel !== undefined && data.padelLevel !== null ? data.padelLevel : null);
+            const norm = normalizeUserProfileFromFirestore(data as Record<string, unknown>);
+            lastProfileNormRef.current = norm;
+            setHasCompletedPadelAssessment(norm.hasCompletedPadelAssessment);
+            setHasCompletedTennisAssessment(norm.hasCompletedTennisAssessment);
+
+            const activeStats = pickActiveSportStats(norm.padelStats, norm.tennisStats, sportModeRef.current);
+            setMyPadelLevel(activeStats.level !== undefined && activeStats.level !== null ? activeStats.level : null);
 
             const merged = mergeAllUserMatchSettings(data.settings);
             setLobbyMatchDefaults(merged);
@@ -873,14 +699,14 @@ export default function LobbyScreen({ navigation, route }: LobbyScreenProps) {
               : [];
 
             setLobbyGamification({
-              xp: data.xp,
-              level: data.level,
-              stats: data.stats,
+              xp: activeStats.xp,
+              level: activeStats.gamificationLevel ?? data.level,
+              stats: (activeStats.stats as Record<string, unknown>) ?? data.stats,
               achievements: data.achievements,
               unseenAchievements,
-              totalMatches: data.totalMatches,
-              wins: data.wins,
-              losses: data.losses,
+              totalMatches: activeStats.matchesPlayed ?? data.totalMatches,
+              wins: activeStats.wins ?? data.wins,
+              losses: activeStats.losses ?? data.losses,
             });
             
             if (data.avatarUrl) setAvatarUrl(data.avatarUrl); 
@@ -925,7 +751,9 @@ export default function LobbyScreen({ navigation, route }: LobbyScreenProps) {
           setMyFriends([]);
         }
       } else {
-        setLevelAssessmentCompleted(false);
+        lastProfileNormRef.current = null;
+        setHasCompletedPadelAssessment(false);
+        setHasCompletedTennisAssessment(false);
         setMyPadelLevel(null);
         setLobbyMatchDefaults(mergeAllUserMatchSettings(null));
         setProfileCity('');
@@ -938,7 +766,8 @@ export default function LobbyScreen({ navigation, route }: LobbyScreenProps) {
 
   useEffect(() => {
     if (!auth.currentUser) {
-      setLevelAssessmentCompleted(null);
+      setHasCompletedPadelAssessment(null);
+      setHasCompletedTennisAssessment(null);
       setMyPadelLevel(null);
       assessmentAutoShownRef.current = false;
       setLevelAssessmentModalVisible(false);
@@ -947,6 +776,7 @@ export default function LobbyScreen({ navigation, route }: LobbyScreenProps) {
       setProfileCountry('');
       setLobbyGamification({});
       setProfileDetailUser(null);
+      lastProfileNormRef.current = null;
     }
   }, [auth.currentUser?.uid]);
 
@@ -1049,12 +879,39 @@ export default function LobbyScreen({ navigation, route }: LobbyScreenProps) {
   }, [activeTab, leaderboardFilter, profileCity, profileCountry, auth.currentUser?.uid]);
 
   useEffect(() => {
+    assessmentAutoShownRef.current = false;
+  }, [sportMode]);
+
+  useEffect(() => {
+    if (levelAssessmentModalVisible && auth.currentUser) {
+      assessmentTargetSportRef.current = sportMode;
+    }
+  }, [levelAssessmentModalVisible, sportMode, auth.currentUser]);
+
+  useEffect(() => {
     if (!auth.currentUser) return;
-    if (levelAssessmentCompleted !== false) return;
+    if (assessmentGate.isLoading || !assessmentGate.needsAssessment) return;
     if (assessmentAutoShownRef.current) return;
     assessmentAutoShownRef.current = true;
     setLevelAssessmentModalVisible(true);
-  }, [auth.currentUser, levelAssessmentCompleted]);
+  }, [auth.currentUser, assessmentGate.isLoading, assessmentGate.needsAssessment]);
+
+  useEffect(() => {
+    if (!auth.currentUser) return;
+    const norm = lastProfileNormRef.current;
+    if (!norm) return;
+    const active = pickActiveSportStats(norm.padelStats, norm.tennisStats, sportMode);
+    setMyPadelLevel(active.level !== undefined && active.level !== null ? active.level : null);
+    setLobbyGamification((prev) => ({
+      ...prev,
+      xp: active.xp,
+      level: active.gamificationLevel ?? prev.level,
+      stats: (active.stats as Record<string, unknown>) ?? prev.stats,
+      totalMatches: active.matchesPlayed ?? prev.totalMatches,
+      wins: active.wins ?? prev.wins,
+      losses: active.losses ?? prev.losses,
+    }));
+  }, [sportMode, auth.currentUser?.uid]);
 
   useEffect(() => {
     const currentUserName = auth.currentUser?.displayName;
@@ -1201,12 +1058,8 @@ export default function LobbyScreen({ navigation, route }: LobbyScreenProps) {
   const handleLevelAssessmentComplete = async (totalMu: number, calculatedLevel: number) => {
     if (!auth.currentUser) return;
     try {
-      await updateDoc(doc(db, 'users', auth.currentUser.uid), {
-        padelLevel: calculatedLevel,
-        trueSkill: { mu: totalMu, sigma: 6.0 },
-        levelAssessmentCompleted: true,
-      });
-      setLevelAssessmentCompleted(true);
+      const sport = assessmentTargetSportRef.current;
+      await commitSportAssessmentResult(db, auth.currentUser.uid, sport, calculatedLevel, totalMu);
       setLevelAssessmentModalVisible(false);
     } catch (err: any) {
       console.error(err);
@@ -1214,10 +1067,18 @@ export default function LobbyScreen({ navigation, route }: LobbyScreenProps) {
     }
   };
 
+  const blockMatchUntilAssessment = useCallback((): boolean => {
+    if (!auth.currentUser) return false;
+    if (assessmentGate.isLoading) return true;
+    if (!assessmentGate.needsAssessment) return false;
+    Alert.alert(t.warning, t.assessmentRequiredBeforeMatch);
+    setLevelAssessmentModalVisible(true);
+    return true;
+  }, [auth.currentUser, assessmentGate.isLoading, assessmentGate.needsAssessment, t]);
+
   const handleLogout = () => {
     if (Platform.OS === 'web') {
       if (window.confirm(t.logoutConfirmMessage)) {
-        setSocialModalVisible(false);
         signOut(auth).catch(() => Alert.alert(t.error, t.logoutError));
       }
     } else {
@@ -1225,7 +1086,6 @@ export default function LobbyScreen({ navigation, route }: LobbyScreenProps) {
           { text: t.cancel, style: 'cancel' },
           { text: t.confirm, style: 'destructive', onPress: async () => {
             try {
-              setSocialModalVisible(false);
               await signOut(auth);
             } catch (error) { Alert.alert(t.error, t.logoutError); }
           }}
@@ -1233,15 +1093,20 @@ export default function LobbyScreen({ navigation, route }: LobbyScreenProps) {
     }
   };
 
-  const startOfflineMatch = () => { navigation.navigate('MatchScreen', { mode: 'offline' }); };
+  const startOfflineMatch = () => {
+    if (blockMatchUntilAssessment()) return;
+    navigation.navigate('MatchScreen', { mode: 'offline' });
+  };
 
   const hostMatch = () => {
+    if (blockMatchUntilAssessment()) return;
     const code = Math.floor(10000000 + Math.random() * 90000000).toString();
     navigation.navigate('MatchScreen', { mode: 'host', roomId: code });
   };
 
   const joinMatch = () => {
     if (roomCode.length !== 8) return Alert.alert(t.error, t.roomCodeInvalid);
+    if (blockMatchUntilAssessment()) return;
     navigation.navigate('MatchScreen', { mode: 'viewer', roomId: roomCode });
   };
 
@@ -1395,17 +1260,45 @@ export default function LobbyScreen({ navigation, route }: LobbyScreenProps) {
     setUploadingAvatar(false);
   };
 
+  const renderSportActiveRibbon = () => (
+    <View
+      style={{
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 12,
+        marginHorizontal: 20,
+        marginBottom: 10,
+        marginTop: 2,
+        paddingVertical: 10,
+        paddingHorizontal: 14,
+        borderRadius: 14,
+        borderWidth: 1.5,
+        borderColor: colors.accent,
+        backgroundColor: colors.inputBg,
+      }}
+    >
+      <View style={{ width: 3, alignSelf: 'stretch', borderRadius: 2, backgroundColor: colors.accent }} />
+      <Ionicons name={sportMode === 'tennis' ? 'baseball-outline' : 'ellipse-outline'} size={22} color={colors.accent} />
+      <View style={{ flex: 1, minWidth: 0 }}>
+        <Text style={{ color: colors.textMuted, fontSize: 10, fontWeight: '800', letterSpacing: 0.8 }}>{t.sportModeTitle}</Text>
+        <Text style={{ color: colors.text, fontSize: 16, fontWeight: '900' }} numberOfLines={1}>
+          {sportMode === 'tennis' ? t.sportTennis : t.sportPadel}
+        </Text>
+      </View>
+    </View>
+  );
+
 const renderCreateCard = () => (
   <View style={[styles.headerCenterCard, { backgroundColor: theme === 'dark' ? 'rgba(255,255,255,0.05)' : 'rgba(0,0,0,0.03)', borderColor: colors.border }, isPortrait && { width: '100%', marginBottom: 0 }]}>
     <View style={[styles.createRow, { alignItems: 'center' }]}>
       <View style={{ flex: 1, flexDirection: 'row', alignItems: 'center', gap: 10, minWidth: 0 }}>
-        <Ionicons name="wifi" size={28} color="#00d4ff" />
+        <Ionicons name="wifi" size={28} color={colors.primary} />
         <Text style={{ color: colors.text, fontWeight: '800', fontSize: isPortrait ? 15 : 14 }} numberOfLines={1}>
           {t.createShort}
         </Text>
       </View>
-      <Pressable style={styles.createVerticalButton} onPress={hostMatch}>
-        <Ionicons name="add" size={28} color="#000" />
+      <Pressable style={[styles.createVerticalButton, { backgroundColor: colors.primary }]} onPress={hostMatch}>
+        <Ionicons name="add" size={28} color={colors.onPrimary} />
       </Pressable>
     </View>
   </View>
@@ -1417,7 +1310,13 @@ const renderJoinCard = () => (
       <View style={styles.otpContainer}>
         {[0, 1, 2, 3, 4, 5, 6, 7].map((_, index) => (
           <View key={index} style={[styles.otpBox, { backgroundColor: theme === 'dark' ? 'rgba(0,0,0,0.5)' : '#fff', borderColor: colors.border }, roomCode.length === index && styles.otpBoxActive]}>
-            <Text style={[styles.otpText, { color: theme === 'dark' ? '#ccff00' : '#88aa00' }, isPortrait && { fontSize: 18 }]} adjustsFontSizeToFit numberOfLines={1}>{roomCode[index] || ''}</Text>
+            <Text
+              style={[styles.otpText, { color: colors.accent }, isPortrait && { fontSize: 18 }]}
+              adjustsFontSizeToFit
+              numberOfLines={1}
+            >
+              {roomCode[index] || ''}
+            </Text>
           </View>
         ))}
         <TextInput 
@@ -1429,16 +1328,39 @@ const renderJoinCard = () => (
           caretHidden={true}
         />
       </View>
-      <Pressable style={[styles.primaryButton, { flex: 0, width: isPortrait ? 60 : 80, marginTop: 0, backgroundColor: '#ccff00', height: 48, justifyContent: 'center' }]} onPress={joinMatch}>
-        <Text style={[styles.primaryButtonText, { color: '#000' }]}>{t.join}</Text>
+      <Pressable
+        style={[
+          styles.primaryButton,
+          {
+            flex: 0,
+            width: isPortrait ? 60 : 80,
+            marginTop: 0,
+            backgroundColor: colors.accent,
+            height: 48,
+            justifyContent: 'center',
+          },
+        ]}
+        onPress={joinMatch}
+      >
+        <Text style={[styles.primaryButtonText, { color: colors.onAccent }]}>{t.join}</Text>
       </Pressable>
       
       {activeMatchesList.length > 0 && (
           <Pressable 
-            style={{ width: 48, height: 48, backgroundColor: theme === 'dark' ? 'rgba(204, 255, 0, 0.15)' : 'rgba(136, 170, 0, 0.1)', borderRadius: 12, borderWidth: 2, borderColor: theme === 'dark' ? '#ccff00' : '#88aa00', justifyContent: 'center', alignItems: 'center', position: 'relative' }} 
+            style={{
+              width: 48,
+              height: 48,
+              backgroundColor: `${colors.accent}26`,
+              borderRadius: 12,
+              borderWidth: 2,
+              borderColor: colors.accent,
+              justifyContent: 'center',
+              alignItems: 'center',
+              position: 'relative',
+            }}
             onPress={() => setLiveGamesModalVisible(true)}
           >
-            <Ionicons name="arrow-forward" size={28} color={theme === 'dark' ? '#ccff00' : '#88aa00'} />
+            <Ionicons name="arrow-forward" size={28} color={colors.accent} />
             {activeMatchesList.length > 1 && (
               <View style={{ position: 'absolute', top: -8, right: -8, backgroundColor: colors.danger, width: 22, height: 22, borderRadius: 11, justifyContent: 'center', alignItems: 'center', borderWidth: 2, borderColor: colors.card }}>
                 <Text style={{ color: '#fff', fontSize: 11, fontWeight: 'bold' }}>{activeMatchesList.length}</Text>
@@ -1492,7 +1414,7 @@ const renderOfflineButton = () => (
                 <View style={{ flexDirection: 'row', alignItems: 'flex-start', gap: 12, flex: 1, overflow: 'hidden' }}>
                   <Pressable onPress={openSelfProfileDetail} style={{ width: 56, height: 56, flexShrink: 0 }}>
                     <View style={{ width: 56, height: 56, position: 'relative' }}>
-                      <View style={{ width: 56, height: 56, borderRadius: 28, borderWidth: 2, borderColor: '#00d4ff', overflow: 'hidden' }}>
+                      <View style={{ width: 56, height: 56, borderRadius: 28, borderWidth: 2, borderColor: colors.primary, overflow: 'hidden' }}>
                         <Animated.Image source={{ uri: avatarUrl || 'https://cdn-icons-png.flaticon.com/512/4128/4128176.png' }} style={[{ width: '100%', height: '100%', opacity: realPhotoOpacity }] as any} />
                         {aiAvatarUrl && <Animated.Image source={{ uri: aiAvatarUrl }} style={[{ position: 'absolute', top: 0, left: 0, width: '100%', height: '100%', opacity: fadeAnim }] as any} />}
                       </View>
@@ -1508,11 +1430,6 @@ const renderOfflineButton = () => (
                             borderColor: lobbyProfileBadgeTheme.color,
                             paddingHorizontal: 5,
                             paddingVertical: 2,
-                            shadowColor: lobbyProfileBadgeTheme.color,
-                            shadowOffset: { width: 0, height: 0 },
-                            shadowOpacity: 1,
-                            shadowRadius: 5,
-                            elevation: 5,
                             alignItems: 'center',
                             justifyContent: 'center',
                           }}
@@ -1542,29 +1459,41 @@ const renderOfflineButton = () => (
                   </View>
                 </View>
                 <View style={{ flexDirection: 'row', gap: 8, alignItems: 'center', flexShrink: 0 }}>
-                  <Pressable onPress={() => setTheme(theme === 'dark' ? 'light' : 'dark')} style={{ width: 42, height: 42, justifyContent: 'center', alignItems: 'center', borderRadius: 10, borderWidth: 1, borderColor: colors.border, backgroundColor: 'rgba(255,255,255,0.05)' }}>
-                    <Ionicons name={theme === 'dark' ? 'sunny' : 'moon'} size={20} color={theme === 'dark' ? '#ffd700' : '#888'} />
+                  <Pressable
+                    onPress={() => setTheme(theme === 'dark' ? 'light' : 'dark')}
+                    style={{
+                      width: 42,
+                      height: 42,
+                      justifyContent: 'center',
+                      alignItems: 'center',
+                      borderRadius: 12,
+                      borderWidth: 0,
+                      backgroundColor: theme === 'dark' ? 'rgba(0,0,0,0.38)' : 'rgba(255,255,255,0.55)',
+                    }}
+                  >
+                    <Ionicons name={theme === 'dark' ? 'sunny' : 'moon'} size={20} color={theme === 'dark' ? '#ffd700' : '#475569'} />
                   </Pressable>
-                  <LanguageFlagPicker value={language as LanguageCode} currentLang={language as LanguageCode} onSelect={(lang) => { setLanguage(lang); AsyncStorage.setItem('@padel_language', lang); }} compact style={{ borderColor: colors.border, borderWidth: 1, height: 42, justifyContent: 'center', margin: 0, padding: 0 }} />
-                  <Pressable style={{ width: 42, height: 42, justifyContent: 'center', alignItems: 'center', borderRadius: 10, borderWidth: 1, borderColor: theme === 'dark' ? 'rgba(0,212,255,0.3)' : 'rgba(0,136,170,0.4)', backgroundColor: theme === 'dark' ? 'rgba(0,212,255,0.1)' : 'rgba(0,136,170,0.1)' }} onPress={() => setSocialModalVisible(true)}>
-                    <Ionicons name="people-outline" size={20} color={theme === 'dark' ? '#00d4ff' : '#0088aa'} />
-                    {pendingRequests.length > 0 && <View style={styles.badge}><Text style={styles.badgeText}>{pendingRequests.length}</Text></View>}
-                  </Pressable>
+                  <LanguageFlagPicker
+                    value={language as LanguageCode}
+                    currentLang={language as LanguageCode}
+                    onSelect={(lang) => {
+                      setLanguage(lang);
+                      AsyncStorage.setItem('@padel_language', lang);
+                    }}
+                    compact
+                    style={{
+                      borderWidth: 0,
+                      backgroundColor: theme === 'dark' ? 'rgba(0,0,0,0.38)' : 'rgba(255,255,255,0.55)',
+                      height: 42,
+                      justifyContent: 'center',
+                      margin: 0,
+                      padding: 0,
+                    }}
+                  />
                 </View>
               </View>
-              <View style={[styles.logoutFabOuter, { bottom: 24 + DASHBOARD_TAB_BAR_HEIGHT }]}>
-                <Pressable onPress={handleLogout} style={styles.logoutFabInner}>
-                  <Ionicons name="log-out-outline" size={24} color="#ffffff" style={{ marginLeft: 4 }} />
-                </Pressable>
-              </View>
+              {renderSportActiveRibbon()}
             </>
-          )}
-          {activeTab !== 'lobby' && (
-            <View style={[styles.logoutFabOuter, { bottom: 24 + DASHBOARD_TAB_BAR_HEIGHT }]}>
-              <Pressable onPress={handleLogout} style={styles.logoutFabInner}>
-                <Ionicons name="log-out-outline" size={24} color="#ffffff" style={{ marginLeft: 4 }} />
-              </Pressable>
-            </View>
           )}
         </>
       ) : (
@@ -1573,7 +1502,7 @@ const renderOfflineButton = () => (
             <>
               <Pressable style={styles.topLeftAvatarContainer} onPress={openSelfProfileDetail}>
                 <View style={{ width: '100%', height: '100%', position: 'relative' }}>
-                  <View style={{ width: '100%', height: '100%', borderRadius: 59, overflow: 'hidden', borderWidth: 2, borderColor: '#00d4ff', backgroundColor: 'rgba(255,255,255,0.1)' }}>
+                  <View style={{ width: '100%', height: '100%', borderRadius: 59, overflow: 'hidden', borderWidth: 2, borderColor: colors.primary, backgroundColor: 'rgba(255,255,255,0.1)' }}>
                     <Animated.Image source={{ uri: avatarUrl || 'https://cdn-icons-png.flaticon.com/512/4128/4128176.png' }} style={[styles.topLeftAvatar, { opacity: realPhotoOpacity }] as any} />
                     {aiAvatarUrl && <Animated.Image source={{ uri: aiAvatarUrl }} style={[styles.topLeftAvatar, { position: 'absolute', top: 0, left: 0, opacity: fadeAnim }] as any} />}
                   </View>
@@ -1589,11 +1518,6 @@ const renderOfflineButton = () => (
                         borderColor: lobbyProfileBadgeTheme.color,
                         paddingHorizontal: 7,
                         paddingVertical: 3,
-                        shadowColor: lobbyProfileBadgeTheme.color,
-                        shadowOffset: { width: 0, height: 0 },
-                        shadowOpacity: 1,
-                        shadowRadius: 6,
-                        elevation: 5,
                         alignItems: 'center',
                         justifyContent: 'center',
                       }}
@@ -1605,7 +1529,7 @@ const renderOfflineButton = () => (
                   )}
                 </View>
               </Pressable>
-              <View style={styles.welcomeBottomLeftAbsolute}>
+              <View style={[styles.welcomeBottomLeftAbsolute, { bottom: DASHBOARD_TAB_BAR_HEIGHT + 12 }]}>
                 <View style={styles.welcomeRotated}>
                   <Pressable onPress={openSelfProfileDetail}>
                     <Text style={[styles.welcomeText, { color: colors.textMuted }]} numberOfLines={1} adjustsFontSizeToFit>
@@ -1627,13 +1551,6 @@ const renderOfflineButton = () => (
               </View>
             </>
           )}
-          {activeTab !== 'lobby' && (
-            <View style={[styles.logoutFabOuter, { bottom: 24 + DASHBOARD_TAB_BAR_HEIGHT }]}>
-              <Pressable onPress={handleLogout} style={styles.logoutFabInner}>
-                <Ionicons name="log-out-outline" size={26} color="#ffffff" style={{ marginLeft: 4 }} />
-              </Pressable>
-            </View>
-          )}
         </>
       )}
 
@@ -1641,7 +1558,7 @@ const renderOfflineButton = () => (
         {activeTab === 'lobby' && (
           isPortrait ? (
             <ScrollView style={{ flex: 1 }} contentContainerStyle={{ paddingHorizontal: 20, paddingBottom: 24 + DASHBOARD_TAB_BAR_HEIGHT, gap: 16 }}>
-              {auth.currentUser && levelAssessmentCompleted === false && (
+              {auth.currentUser && !assessmentGate.isLoading && assessmentGate.needsAssessment && (
                 <Pressable
                   onPress={() => setLevelAssessmentModalVisible(true)}
                   style={{
@@ -1651,11 +1568,11 @@ const renderOfflineButton = () => (
                     padding: 14,
                     borderRadius: 16,
                     borderWidth: 2,
-                    borderColor: theme === 'dark' ? 'rgba(204, 255, 0, 0.45)' : 'rgba(136, 170, 0, 0.5)',
-                    backgroundColor: theme === 'dark' ? 'rgba(204, 255, 0, 0.08)' : 'rgba(136, 170, 0, 0.12)',
+                    borderColor: `${colors.accent}73`,
+                    backgroundColor: `${colors.accent}18`,
                   }}
                 >
-                  <Ionicons name="ribbon-outline" size={28} color={theme === 'dark' ? '#ccff00' : '#668800'} />
+                  <Ionicons name="ribbon-outline" size={28} color={colors.accent} />
                   <View style={{ flex: 1 }}>
                     <Text style={{ color: colors.text, fontSize: 16, fontWeight: '800' }}>{assessmentT.assessmentTitle}</Text>
                     <Text style={{ color: colors.textMuted, fontSize: 12, marginTop: 4, lineHeight: 16 }} numberOfLines={2}>
@@ -1676,30 +1593,55 @@ const renderOfflineButton = () => (
                 {renderCreateCard()}
 
                 <View style={[styles.headerButtons, { flexDirection: 'row', width: 'auto', gap: 12, alignItems: 'center', marginLeft: 16 }]}>
-                  {auth.currentUser && levelAssessmentCompleted === false && (
+                  {auth.currentUser && !assessmentGate.isLoading && assessmentGate.needsAssessment && (
                     <Pressable
                       onPress={() => setLevelAssessmentModalVisible(true)}
-                      style={{ width: 44, height: 44, justifyContent: 'center', alignItems: 'center', borderRadius: 12, borderWidth: 2, borderColor: theme === 'dark' ? 'rgba(204,255,0,0.5)' : 'rgba(136,170,0,0.6)', backgroundColor: theme === 'dark' ? 'rgba(204,255,0,0.12)' : 'rgba(136,170,0,0.15)' }}
+                      style={{
+                        width: 44,
+                        height: 44,
+                        justifyContent: 'center',
+                        alignItems: 'center',
+                        borderRadius: 12,
+                        borderWidth: 2,
+                        borderColor: `${colors.accent}99`,
+                        backgroundColor: `${colors.accent}1f`,
+                      }}
                     >
-                      <Ionicons name="ribbon-outline" size={22} color={theme === 'dark' ? '#ccff00' : '#668800'} />
+                      <Ionicons name="ribbon-outline" size={22} color={colors.accent} />
                     </Pressable>
                   )}
-                  <Pressable onPress={() => setTheme(theme === 'dark' ? 'light' : 'dark')} style={{ width: 44, height: 44, justifyContent: 'center', alignItems: 'center', borderRadius: 12, borderWidth: 1, borderColor: colors.border, backgroundColor: 'rgba(255,255,255,0.05)' }}>
-                    <Ionicons name={theme === 'dark' ? 'sunny' : 'moon'} size={22} color={theme === 'dark' ? '#ffd700' : '#888'} />
+                  <Pressable
+                    onPress={() => setTheme(theme === 'dark' ? 'light' : 'dark')}
+                    style={{
+                      width: 44,
+                      height: 44,
+                      justifyContent: 'center',
+                      alignItems: 'center',
+                      borderRadius: 12,
+                      borderWidth: 0,
+                      backgroundColor: theme === 'dark' ? 'rgba(0,0,0,0.38)' : 'rgba(255,255,255,0.55)',
+                    }}
+                  >
+                    <Ionicons name={theme === 'dark' ? 'sunny' : 'moon'} size={22} color={theme === 'dark' ? '#ffd700' : '#475569'} />
                   </Pressable>
-                  <LanguageFlagPicker value={language as LanguageCode} currentLang={language as LanguageCode} onSelect={(lang) => { setLanguage(lang); AsyncStorage.setItem('@padel_language', lang); }} compact={true} style={{ borderColor: colors.border, borderWidth: 1, height: 44 }} />
-                  <Pressable style={{ width: 44, height: 44, justifyContent: 'center', alignItems: 'center', borderRadius: 12, borderWidth: 1, borderColor: theme === 'dark' ? 'rgba(0,212,255,0.3)' : 'rgba(0,136,170,0.4)', backgroundColor: theme === 'dark' ? 'rgba(0,212,255,0.1)' : 'rgba(0,136,170,0.1)' }} onPress={() => setSocialModalVisible(true)}>
-                    <Ionicons name="people-outline" size={22} color={theme === 'dark' ? '#00d4ff' : '#0088aa'} />
-                    {pendingRequests.length > 0 && <View style={styles.badge}><Text style={styles.badgeText}>{pendingRequests.length}</Text></View>}
-                  </Pressable>
+                  <LanguageFlagPicker
+                    value={language as LanguageCode}
+                    currentLang={language as LanguageCode}
+                    onSelect={(lang) => {
+                      setLanguage(lang);
+                      AsyncStorage.setItem('@padel_language', lang);
+                    }}
+                    compact={true}
+                    style={{
+                      borderWidth: 0,
+                      backgroundColor: theme === 'dark' ? 'rgba(0,0,0,0.38)' : 'rgba(255,255,255,0.55)',
+                      height: 44,
+                    }}
+                  />
                 </View>
               </View>
 
-              <View style={[styles.logoutFabOuter, { bottom: 24 + DASHBOARD_TAB_BAR_HEIGHT }]}>
-                <Pressable onPress={handleLogout} style={styles.logoutFabInner}>
-                  <Ionicons name="log-out-outline" size={26} color="#ffffff" style={{ marginLeft: 4 }} />
-                </Pressable>
-              </View>
+              {renderSportActiveRibbon()}
 
               <View style={styles.contentRow}>
                 <View style={styles.contentSpacer} />
@@ -1718,7 +1660,7 @@ const renderOfflineButton = () => (
           <View style={{ flex: 1, minHeight: 0, paddingTop: 8, paddingBottom: DASHBOARD_TAB_BAR_HEIGHT }}>
             {!auth.currentUser ? (
               <View style={{ flex: 1, justifyContent: 'center', alignItems: 'center', paddingHorizontal: 24 }}>
-                <Ionicons name="trophy-outline" size={48} color={theme === 'dark' ? '#00d4ff' : colors.primary} style={{ marginBottom: 12 }} />
+                <Ionicons name="trophy-outline" size={48} color={colors.primary} style={{ marginBottom: 12 }} />
                 <Text style={{ color: colors.text, fontSize: 17, fontWeight: '700', textAlign: 'center' }}>{t.leaderboardSignIn}</Text>
               </View>
             ) : (
@@ -1755,14 +1697,9 @@ const renderOfflineButton = () => (
                             justifyContent: 'center',
                           },
                           active && {
-                            backgroundColor: theme === 'dark' ? 'rgba(0,212,255,0.22)' : 'rgba(0,136,170,0.2)',
+                            backgroundColor: theme === 'dark' ? 'rgba(0,212,255,0.18)' : 'rgba(0,136,170,0.16)',
                             borderWidth: 1,
-                            borderColor: theme === 'dark' ? '#00d4ff' : colors.primary,
-                            shadowColor: theme === 'dark' ? '#00d4ff' : colors.primary,
-                            shadowOffset: { width: 0, height: 0 },
-                            shadowOpacity: active ? 0.45 : 0,
-                            shadowRadius: 8,
-                            elevation: active ? 4 : 0,
+                            borderColor: theme === 'dark' ? 'rgba(0,212,255,0.55)' : 'rgba(0,136,170,0.45)',
                           },
                           pressed && !active && { opacity: 0.85 },
                         ]}
@@ -1771,7 +1708,7 @@ const renderOfflineButton = () => (
                           style={{
                             fontSize: 13,
                             fontWeight: active ? '800' : '600',
-                            color: active ? (theme === 'dark' ? '#00ffff' : colors.primary) : colors.textMuted,
+                            color: active ? colors.primary : colors.textMuted,
                           }}
                           numberOfLines={1}
                         >
@@ -1845,6 +1782,10 @@ const renderOfflineButton = () => (
             ) : (
               pastMatches.map((m, idx) => {
                 const isIncomplete = !m.matchWinner;
+                const histSport: SportMode = m.sportMode === 'tennis' ? 'tennis' : 'padel';
+                const isSinglesHistory = m.matchType === 'singles';
+                const blue2Name = String(m.players?.blue2 || '').trim();
+                const red2Name = String(m.players?.red2 || '').trim();
                 return (
                   <View
                     key={m.startTime != null ? String(m.startTime) : idx}
@@ -1855,7 +1796,7 @@ const renderOfflineButton = () => (
                         : { backgroundColor: colors.inputBg, borderColor: colors.border, borderWidth: 1 },
                     ]}
                   >
-                    <Pressable onPress={() => navigation.navigate('MatchScreen', { mode: 'offline', matchData: m })} style={{ flex: 1 }}>
+                    <Pressable onPress={() => navigation.navigate('PastMatchDetails', { match: m })} style={{ flex: 1 }}>
                       <View style={{ flexDirection: isPortrait ? 'column' : 'row', alignItems: isPortrait ? 'stretch' : 'center', justifyContent: 'space-between', gap: isPortrait ? 12 : 0 }}>
                         <View style={[{ flex: isPortrait ? 0 : 1, alignItems: 'flex-start' }, isPortrait && { flexDirection: 'row', justifyContent: 'space-between', borderBottomWidth: 1, borderBottomColor: colors.border, paddingBottom: 8 }]}>
                           <View>
@@ -1865,7 +1806,28 @@ const renderOfflineButton = () => (
                                 <Text style={{ color: '#ffa500', fontSize: 11, marginLeft: 4, fontWeight: '600' }}>{t.incompleteMatch}</Text>
                               </View>
                             )}
-                            <Text style={{ color: colors.textMuted, fontSize: 11, marginBottom: 2 }}>{formatHistoryDate(m.startTime)}</Text>
+                            <View style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
+                              <Text style={{ color: colors.textMuted, fontSize: 11, marginBottom: 2 }}>{formatHistoryDate(m.startTime)}</Text>
+                              <View
+                                style={[
+                                  styles.historySportBadge,
+                                  {
+                                    borderColor: colors.border,
+                                    backgroundColor: theme === 'light' ? 'rgba(0,0,0,0.04)' : 'rgba(255,255,255,0.08)',
+                                  },
+                                ]}
+                              >
+                                <Ionicons
+                                  name={histSport === 'tennis' ? 'baseball-outline' : 'ellipse-outline'}
+                                  size={12}
+                                  color={histSport === 'tennis' ? colors.danger : colors.primary}
+                                  style={{ marginRight: 4 }}
+                                />
+                                <Text style={{ color: colors.text, fontSize: 10, fontWeight: '800' }}>
+                                  {histSport === 'tennis' ? t.sportTennis : t.sportPadel}
+                                </Text>
+                              </View>
+                            </View>
                             {!isPortrait && <Text style={{ color: colors.textMuted, fontSize: 11 }}>{formatHistoryTime(m.startTime)}</Text>}
                           </View>
 
@@ -1888,16 +1850,24 @@ const renderOfflineButton = () => (
                         </View>
 
                         <View style={{ flex: 2, alignItems: 'center', paddingVertical: isPortrait ? 8 : 0 }}>
-                          {renderHistorySetScores(m)}
+                          {renderHistorySetScores(m, colors.primary, colors.danger)}
                           <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'center', width: '100%' }}>
                             <View style={{ flex: 1, alignItems: isPortrait ? 'center' : 'flex-end', paddingRight: isPortrait ? 0 : 10 }}>
                               <Text style={{ color: colors.primary, fontWeight: 'bold', fontSize: 12 }} numberOfLines={1}>{m.players?.blue1}</Text>
-                              <Text style={{ color: colors.primary, fontWeight: 'bold', fontSize: 12 }} numberOfLines={1}>{m.players?.blue2}</Text>
+                              {!isSinglesHistory ? (
+                                <Text style={{ color: colors.primary, fontWeight: 'bold', fontSize: 12 }} numberOfLines={1}>{m.players?.blue2}</Text>
+                              ) : blue2Name ? (
+                                <Text style={{ color: colors.primary, fontWeight: 'bold', fontSize: 12 }} numberOfLines={1}>{blue2Name}</Text>
+                              ) : null}
                             </View>
                             <Text style={[styles.historyScoreText, { color: colors.text }, isPortrait && { marginHorizontal: 15 }]}>{m.leftSets} - {m.rightSets}</Text>
                             <View style={{ flex: 1, alignItems: isPortrait ? 'center' : 'flex-start', paddingLeft: isPortrait ? 0 : 10 }}>
                               <Text style={{ color: colors.danger, fontWeight: 'bold', fontSize: 12 }} numberOfLines={1}>{m.players?.red1}</Text>
-                              <Text style={{ color: colors.danger, fontWeight: 'bold', fontSize: 12 }} numberOfLines={1}>{m.players?.red2}</Text>
+                              {!isSinglesHistory ? (
+                                <Text style={{ color: colors.danger, fontWeight: 'bold', fontSize: 12 }} numberOfLines={1}>{m.players?.red2}</Text>
+                              ) : red2Name ? (
+                                <Text style={{ color: colors.danger, fontWeight: 'bold', fontSize: 12 }} numberOfLines={1}>{red2Name}</Text>
+                              ) : null}
                             </View>
                           </View>
                         </View>
@@ -1924,7 +1894,10 @@ const renderOfflineButton = () => (
                       <View style={{ flexDirection: 'row', gap: 8, marginTop: 10, paddingTop: 10, borderTopWidth: 1, borderTopColor: colors.border }}>
                         <Pressable
                           style={[styles.historyActionBtn, { flex: 1, borderColor: colors.primary, backgroundColor: `${colors.primary}26` }]}
-                          onPress={() => navigation.navigate('MatchScreen', { mode: 'offline', matchData: m })}
+                          onPress={() => {
+                            if (blockMatchUntilAssessment()) return;
+                            navigation.navigate('MatchScreen', { mode: 'offline', matchData: m });
+                          }}
                         >
                           <Text style={[styles.historyActionBtnText, { color: colors.primary, fontSize: 13 }]}>{t.continueMatch}</Text>
                         </Pressable>
@@ -1948,25 +1921,138 @@ const renderOfflineButton = () => (
           </ScrollView>
         )}
 
+        {activeTab === 'social' && (
+          <LobbySocialTabContent
+            styles={styles}
+            colors={colors}
+            theme={theme}
+            t={t}
+            dashboardTabBarHeight={DASHBOARD_TAB_BAR_HEIGHT}
+            socialTab={socialTab}
+            setSocialTab={setSocialTab}
+            pendingRequests={pendingRequests}
+            myFriends={myFriends}
+            setProfileDetailUser={setProfileDetailUser}
+            rejectRequest={rejectRequest}
+            acceptRequest={acceptRequest}
+            setActiveTab={setActiveTab}
+            navigation={navigation}
+            searchText={searchText}
+            setSearchText={setSearchText}
+            handleSearchUser={handleSearchUser}
+            searching={searching}
+            searchResults={searchResults}
+            sentRequestsInSession={sentRequestsInSession}
+            sendFriendRequest={sendFriendRequest}
+            incomingHistory={incomingHistory}
+            outgoingHistory={outgoingHistory}
+            getFlag={getFlag}
+            onSearchFocus={() => {
+              setSearchText('');
+              setSearchResults([]);
+            }}
+          />
+        )}
+
         {activeTab === 'settings' && (
-          <View style={{ flex: 1, padding: 20, paddingBottom: 24 + DASHBOARD_TAB_BAR_HEIGHT, justifyContent: 'center', gap: 20 }}>
+          <ScrollView
+            style={{ flex: 1 }}
+            contentContainerStyle={{ padding: 20, paddingBottom: 24 + DASHBOARD_TAB_BAR_HEIGHT, gap: 20 }}
+            keyboardShouldPersistTaps="handled"
+            showsVerticalScrollIndicator={false}
+          >
             <Text style={{ color: colors.text, fontSize: 22, fontWeight: '800', marginBottom: -8 }}>{t.settingsTitle}</Text>
             {!auth.currentUser && (
               <Text style={{ color: colors.textMuted, fontSize: 13, marginTop: -8 }}>{t.settingsSignInToSync}</Text>
             )}
+            <View
+              style={{
+                backgroundColor: theme === 'dark' ? colors.card : colors.inputBg,
+                padding: 16,
+                borderRadius: 15,
+                borderWidth: 1,
+                borderColor: colors.border,
+                gap: 12,
+              }}
+            >
+              <Text style={{ color: colors.textMuted, fontSize: 13, fontWeight: '600' }}>{t.sportModeTitle}</Text>
+              <View style={{ flexDirection: 'row', gap: 10 }}>
+                {(['padel', 'tennis'] as const).map((id: SportMode) => {
+                  const active = sportMode === id;
+                  return (
+                    <Pressable
+                      key={id}
+                      onPress={() => void setSportMode(id)}
+                      style={{
+                        flex: 1,
+                        paddingVertical: 12,
+                        borderRadius: 12,
+                        alignItems: 'center',
+                        backgroundColor: active ? colors.primary : 'transparent',
+                        borderWidth: 2,
+                        borderColor: active ? colors.primary : colors.border,
+                      }}
+                    >
+                      <Text
+                        style={{
+                          fontSize: 15,
+                          fontWeight: '800',
+                          color: active ? colors.onPrimary : colors.text,
+                        }}
+                      >
+                        {id === 'padel' ? t.sportPadel : t.sportTennis}
+                      </Text>
+                    </Pressable>
+                  );
+                })}
+              </View>
+            </View>
             <Pressable
-              style={{ backgroundColor: '#1a1a1a', padding: 20, borderRadius: 15, borderWidth: 1, borderColor: '#00ffff', alignItems: 'center' }}
+              style={{
+                backgroundColor: theme === 'dark' ? colors.card : colors.inputBg,
+                padding: 20,
+                borderRadius: 15,
+                borderWidth: 1,
+                borderColor: colors.primary,
+                alignItems: 'center',
+              }}
               onPress={() => setPersonalizationModalVisible(true)}
             >
-              <Text style={{ color: '#00ffff', fontSize: 18, fontWeight: 'bold' }}>{t.personalizationDefaults}</Text>
+              <Text style={{ color: colors.primary, fontSize: 17, fontWeight: 'bold' }}>{t.personalizationDefaults}</Text>
             </Pressable>
             <Pressable
-              style={{ backgroundColor: '#1a1a1a', padding: 20, borderRadius: 15, borderWidth: 1, borderColor: '#ff0055', alignItems: 'center' }}
+              style={{
+                backgroundColor: theme === 'dark' ? colors.card : colors.inputBg,
+                padding: 20,
+                borderRadius: 15,
+                borderWidth: 1,
+                borderColor: colors.danger,
+                alignItems: 'center',
+              }}
               onPress={() => setRemoteModalVisible(true)}
             >
-              <Text style={{ color: '#ff0055', fontSize: 18, fontWeight: 'bold' }}>{t.remoteDefaults}</Text>
+              <Text style={{ color: colors.danger, fontSize: 17, fontWeight: 'bold' }}>{t.remoteDefaults}</Text>
             </Pressable>
-          </View>
+            {auth.currentUser ? (
+              <Pressable
+                style={{
+                  flexDirection: 'row',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  gap: 10,
+                  backgroundColor: theme === 'dark' ? 'rgba(255,51,102,0.12)' : 'rgba(204,34,85,0.1)',
+                  padding: 18,
+                  borderRadius: 15,
+                  borderWidth: 2,
+                  borderColor: colors.danger,
+                }}
+                onPress={handleLogout}
+              >
+                <Ionicons name="log-out-outline" size={22} color={colors.danger} />
+                <Text style={{ color: colors.danger, fontSize: 17, fontWeight: '800' }}>{t.logout}</Text>
+              </Pressable>
+            ) : null}
+          </ScrollView>
         )}
 
         <View
@@ -1974,7 +2060,7 @@ const renderOfflineButton = () => (
             styles.dashboardTabBar,
             {
               borderTopColor: colors.border,
-              backgroundColor: theme === 'dark' ? 'rgba(12, 12, 18, 0.98)' : colors.card,
+              backgroundColor: theme === 'dark' ? 'rgba(13, 20, 36, 0.97)' : colors.card,
             },
           ]}
         >
@@ -1982,10 +2068,11 @@ const renderOfflineButton = () => (
             { id: 'lobby', label: t.tabLobby, icon: 'home-outline' },
             { id: 'leaderboard', label: t.tabLeaderboard, icon: 'trophy-outline' },
             { id: 'history', label: t.tabHistory, icon: 'time-outline' },
+            { id: 'social', label: t.tabSocial, icon: 'people-outline' },
             { id: 'settings', label: t.tabSettings, icon: 'settings-outline' },
           ].map((tab) => {
             const active = activeTab === tab.id;
-            const tint = active ? (theme === 'dark' ? '#00d4ff' : colors.primary) : colors.textMuted;
+            const tint = active ? colors.primary : colors.textMuted;
             return (
               <Pressable
                 key={tab.id}
@@ -1997,8 +2084,15 @@ const renderOfflineButton = () => (
                   active && theme !== 'dark' && styles.dashboardTabItemActiveLight,
                 ]}
               >
-                <Ionicons name={tab.icon as any} size={22} color={tint} />
-                <Text style={{ fontSize: 10, fontWeight: active ? '800' : '600', color: tint, marginTop: 4 }} numberOfLines={1}>
+                <View style={{ position: 'relative', alignItems: 'center', justifyContent: 'center' }}>
+                  <Ionicons name={tab.icon as any} size={22} color={tint} />
+                  {tab.id === 'social' && pendingRequests.length > 0 ? (
+                    <View style={[styles.badge, { position: 'absolute', top: -5, right: -8 }]}>
+                      <Text style={styles.badgeText}>{pendingRequests.length}</Text>
+                    </View>
+                  ) : null}
+                </View>
+                <Text style={{ fontSize: 9, fontWeight: active ? '800' : '600', color: tint, marginTop: 4 }} numberOfLines={1}>
                   {tab.label}
                 </Text>
               </Pressable>
@@ -2060,7 +2154,7 @@ const renderOfflineButton = () => (
                     <Pressable onPress={() => handlePickImage()} style={{ position: 'relative', width: 90, height: 90 }}>
                       <Image 
                         source={{ uri: avatarUrl || "https://cdn-icons-png.flaticon.com/512/4128/4128176.png" }} 
-                        style={[{ width: 90, height: 90, borderRadius: 45, borderWidth: 2, borderColor: '#00d4ff', backgroundColor: 'rgba(255,255,255,0.1)' }] as any} 
+                        style={[{ width: 90, height: 90, borderRadius: 45, borderWidth: 2, borderColor: colors.primary, backgroundColor: 'rgba(255,255,255,0.1)' }] as any} 
                       />
                       <View style={{ position: 'absolute', bottom: 0, right: 0, backgroundColor: '#ff3366', width: 30, height: 30, borderRadius: 15, justifyContent: 'center', alignItems: 'center', borderWidth: 2, borderColor: '#111' }}>
                         {uploadingAvatar ? <ActivityIndicator size="small" color="#fff" /> : <Ionicons name="camera" size={14} color="#fff" />}
@@ -2182,7 +2276,7 @@ const renderOfflineButton = () => (
                   </Pressable>
                 </View>
 
-                {auth.currentUser && levelAssessmentCompleted === false && (
+                {auth.currentUser && !assessmentGate.isLoading && assessmentGate.needsAssessment && (
                   <Pressable
                     onPress={() => { setProfileModalVisible(false); setLevelAssessmentModalVisible(true); }}
                     style={{
@@ -2204,209 +2298,16 @@ const renderOfflineButton = () => (
                 )}
 
                 <Pressable style={[styles.primaryButton, { backgroundColor: colors.primary }]} onPress={handleUpdateProfile} disabled={updatingProfile}>
-                    {updatingProfile ? <ActivityIndicator color={theme === 'dark' ? '#000' : '#fff'} /> : <Text style={styles.primaryButtonText}>{t.save}</Text>}
+                    {updatingProfile ? (
+                      <ActivityIndicator color={theme === 'dark' ? '#000' : '#fff'} />
+                    ) : (
+                      <Text style={[styles.primaryButtonText, { color: theme === 'dark' ? '#000' : '#fff' }]}>{t.save}</Text>
+                    )}
                   </Pressable>
                 </ScrollView>
               )}
             </View>
           </View>
-        </KeyboardAvoidingView>
-      </Modal>
-
-      {/* SOSYAL AĞ MODALI */}
-      <Modal visible={socialModalVisible} transparent animationType="slide" supportedOrientations={['portrait', 'landscape']} onRequestClose={() => setSocialModalVisible(false)}>
-        <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === 'ios' ? 'padding' : 'height'}>
-          <View style={[styles.modalOverlay, { backgroundColor: colors.modalOverlay || (theme === 'dark' ? 'rgba(0,0,0,0.94)' : 'rgba(0,0,0,0.5)') }]}>
-            <View style={[styles.modalContent, isPortrait && { maxWidth: '100%', maxHeight: '95%', flex: 1 }, { backgroundColor: colors.card, borderColor: colors.border }]}>
-              <View style={styles.modalHeader}>
-                <Text style={[styles.modalTitle, { color: colors.text }]}>{t.padelNetwork}</Text>
-                <Pressable onPress={() => setSocialModalVisible(false)} hitSlop={15}>
-                  <Ionicons name="close" size={28} color={colors.text} />
-                </Pressable>
-              </View>
-
-              <View style={[styles.tabRow, { borderBottomColor: colors.border }]}>
-                <Pressable style={[styles.tabButton, socialTab === 'friends' && { borderBottomColor: colors.primary }]} onPress={() => setSocialTab('friends')}>
-                  <Text style={[styles.tabText, { color: colors.textMuted }, socialTab === 'friends' && { color: colors.primary, fontWeight: 'bold' }]}>{t.myFriends}</Text>
-                </Pressable>
-                <Pressable style={[styles.tabButton, socialTab === 'requests' && { borderBottomColor: colors.primary }]} onPress={() => setSocialTab('requests')}>
-                  <Text style={[styles.tabText, { color: colors.textMuted }, socialTab === 'requests' && { color: colors.primary, fontWeight: 'bold' }]}>{t.requests} {pendingRequests.length > 0 && `(${pendingRequests.length})`}</Text>
-                </Pressable>
-                <Pressable style={[styles.tabButton, socialTab === 'add' && { borderBottomColor: colors.primary }]} onPress={() => setSocialTab('add')}>
-                  <Text style={[styles.tabText, { color: colors.textMuted }, socialTab === 'add' && { color: colors.primary, fontWeight: 'bold' }]}>{t.searchPlayer}</Text>
-                </Pressable>
-              </View>
-
-              <ScrollView style={{ flex: 1, width: '100%' }} contentContainerStyle={{ paddingBottom: 20 }} keyboardShouldPersistTaps="handled">
-                
-                {socialTab === 'friends' && (
-                  <View style={{ marginTop: 10 }}>
-                    {myFriends.length === 0 ? (
-                      <Text style={[styles.emptyText, { color: colors.textMuted }]}>{t.noFriends}</Text>
-                    ) : (
-                      myFriends.map((f, i) => (
-                        <Pressable
-                          key={f.uid ?? i}
-                          onPress={() => setProfileDetailUser(f)}
-                          style={[styles.userListItem, { backgroundColor: colors.inputBg, borderColor: colors.border }]}
-                        >
-                          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
-                            <Image
-                              source={{ uri: f.aiAvatarUrl || f.avatarUrl || 'https://cdn-icons-png.flaticon.com/512/4128/4128176.png' }}
-                              style={[{ width: 40, height: 40, borderRadius: 20, borderWidth: 1, borderColor: colors.primary }] as any}
-                            />
-                            <View>
-                              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-                                <Text style={{ color: colors.text, fontSize: 16, fontWeight: 'bold' }}>{f.username}</Text>
-                                <Text style={{ fontSize: 14 }}>{getFlag(f.country)}</Text>
-                              </View>
-                              {f.fullName ? <Text style={{ color: colors.textMuted, fontSize: 11 }}>{f.fullName}</Text> : null}
-                            </View>
-                          </View>
-                        </Pressable>
-                      ))
-                    )}
-                  </View>
-                )}
-
-                {socialTab === 'requests' && (
-                  <View style={{ marginTop: 10 }}>
-                    {pendingRequests.length === 0 ? (
-                      <Text style={[styles.emptyText, { color: colors.textMuted }]}>{t.noRequests}</Text>
-                    ) : (
-                      pendingRequests.map((req) => (
-                        <View key={req.id} style={[styles.userListItem, { backgroundColor: colors.inputBg, borderColor: colors.border }]}>
-                          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, flex: 1 }}>
-                            <Ionicons name={req.type === 'match_invite' ? "play-circle" : "person-add"} size={28} color={req.type === 'match_invite' ? colors.primary : colors.success} />
-                            <View style={{ flex: 1 }}>
-                              <Text style={{ color: colors.text, fontSize: 15, fontWeight: 'bold' }}>{req.senderName}</Text>
-                              {req.type === 'match_invite' && <Text style={{ color: colors.primary, fontSize: 11, marginTop: 2 }}>Maç Daveti: {req.roomId}</Text>}
-                            </View>
-                          </View>
-                          <View style={{ flexDirection: 'row', gap: 8 }}>
-                            <Pressable onPress={() => rejectRequest(req)} style={{ padding: 8, backgroundColor: theme === 'dark' ? 'rgba(255,51,102,0.2)' : 'rgba(204,34,85,0.15)', borderRadius: 8 }}>
-                              <Ionicons name="close" size={20} color={colors.danger} />
-                            </Pressable>
-                            {req.type === 'match_invite' ? (
-                              <Pressable onPress={async () => {
-                                await deleteDoc(doc(db, 'friendRequests', req.id));
-                                setSocialModalVisible(false);
-                                navigation.navigate('MatchScreen', { mode: 'viewer', roomId: req.roomId });
-                              }} style={{ padding: 8, paddingHorizontal: 12, backgroundColor: theme === 'dark' ? 'rgba(0,212,255,0.2)' : 'rgba(0,136,187,0.15)', borderRadius: 8 }}>
-                                <Text style={{ color: colors.primary, fontWeight: 'bold' }}>Katıl</Text>
-                              </Pressable>
-                            ) : (
-                              <Pressable onPress={() => acceptRequest(req)} style={{ padding: 8, backgroundColor: theme === 'dark' ? 'rgba(204,255,0,0.2)' : 'rgba(34,170,68,0.2)', borderRadius: 8 }}>
-                                <Ionicons name="checkmark" size={20} color={colors.success} />
-                              </Pressable>
-                            )}
-                          </View>
-                        </View>
-                      ))
-                    )}
-
-                    {incomingHistory.length > 0 && (
-                      <View style={[styles.historySection, { borderTopColor: colors.border }]}>
-                        <Text style={[styles.historyTitle, { color: colors.textMuted }]}>{t.requestHistory}</Text>
-                        {incomingHistory.map(req => (
-                          <View key={req.id} style={[styles.userListItem, { opacity: 0.4, paddingVertical: 10, backgroundColor: colors.inputBg, borderColor: colors.border }]}>
-                             <View>
-                               <Text style={{ color: colors.text, fontSize: 15, fontWeight: 'bold' }}>{req.senderName} {req.type === 'match_invite' ? '(Maç)' : ''}</Text>
-                               <Text style={{ color: colors.textMuted, fontSize: 11 }}>{new Date(req.timestamp).toLocaleDateString()}</Text>
-                             </View>
-                             <View>
-                               {req.status === 'accepted' ? <Text style={{ color: colors.success, fontWeight: 'bold', fontSize: 12 }}>{t.accepted}</Text> :
-                                <Text style={{ color: colors.danger, fontWeight: 'bold', fontSize: 12 }}>{t.rejected}</Text>}
-                             </View>
-                          </View>
-                        ))}
-                      </View>
-                    )}
-                  </View>
-                )}
-
-                {socialTab === 'add' && (
-                  <View style={{ marginTop: 10 }}>
-                    <View style={{ flexDirection: 'row', gap: 10, marginBottom: 20 }}>
-                      <TextInput 
-                        style={[styles.searchInput, { backgroundColor: colors.inputBg, borderColor: colors.border, color: colors.text }]} 
-                        placeholder={t.searchPlaceholder} 
-                        placeholderTextColor={colors.textMuted}
-                        autoCapitalize="none"
-                        value={searchText}
-                        onChangeText={setSearchText}
-                        onSubmitEditing={handleSearchUser}
-                        onFocus={() => { setSearchText(''); setSearchResults([]); }} 
-                      />
-                      <Pressable style={[styles.searchButton, { backgroundColor: colors.primary }]} onPress={handleSearchUser} disabled={searching}>
-                        {searching ? <ActivityIndicator color={theme === 'dark' ? '#000' : '#fff'} /> : <Ionicons name="search" size={20} color={theme === 'dark' ? '#000' : '#fff'} />}
-                      </Pressable>
-                    </View>
-
-                    {searchResults.length === 0 && searchText !== '' && !searching ? (
-                      <Text style={[styles.emptyText, { color: colors.textMuted }]}>{t.noResults}</Text>
-                    ) : (
-                      searchResults.map((usr) => {
-                        const isSent = sentRequestsInSession.includes(usr.uid);
-                        return (
-                          <View key={usr.uid} style={[styles.userListItem, { backgroundColor: colors.inputBg, borderColor: colors.border }]}>
-                            <Pressable
-                              onPress={() => setProfileDetailUser(usr)}
-                              style={{ flex: 1, flexDirection: 'row', alignItems: 'center', gap: 10, marginRight: 8, minWidth: 0 }}
-                            >
-                              <Image
-                                source={{ uri: usr.aiAvatarUrl || usr.avatarUrl || 'https://cdn-icons-png.flaticon.com/512/4128/4128176.png' }}
-                                style={[{ width: 40, height: 40, borderRadius: 20, borderWidth: 1, borderColor: colors.success }] as any}
-                              />
-                              <View style={{ flex: 1, minWidth: 0 }}>
-                                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-                                  <Text style={{ color: colors.text, fontSize: 16, fontWeight: 'bold' }} numberOfLines={1}>
-                                    {usr.username}
-                                  </Text>
-                                  <Text style={{ fontSize: 14 }}>{getFlag(usr.country)}</Text>
-                                </View>
-                                <Text style={{ color: colors.textMuted, fontSize: 11 }} numberOfLines={1}>
-                                  {usr.email}
-                                </Text>
-                              </View>
-                            </Pressable>
-                            <Pressable 
-                              style={[styles.addFriendButton, { backgroundColor: colors.success }, isSent && { backgroundColor: colors.inputBg }]} 
-                              onPress={() => !isSent && sendFriendRequest(usr)}
-                              disabled={isSent}
-                            >
-                              <Text style={{ color: isSent ? colors.textMuted : '#000', fontWeight: 'bold', fontSize: 13 }}>
-                                {isSent ? 'Gönderildi' : t.sendRequest}
-                              </Text>
-                            </Pressable>
-                          </View>
-                        );
-                      })
-                    )}
-
-                    {outgoingHistory.length > 0 && (
-                      <View style={[styles.historySection, { borderTopColor: colors.border }]}>
-                        <Text style={[styles.historyTitle, { color: colors.textMuted }]}>{t.sentRequests}</Text>
-                        {outgoingHistory.map(req => (
-                          <View key={req.id} style={[styles.userListItem, { opacity: 0.4, paddingVertical: 10, backgroundColor: colors.inputBg, borderColor: colors.border }]}>
-                             <View>
-                               <Text style={{ color: colors.text, fontSize: 15, fontWeight: 'bold' }}>{req.receiverName} {req.type === 'match_invite' ? '(Maç)' : ''}</Text>
-                               <Text style={{ color: colors.textMuted, fontSize: 11 }}>{new Date(req.timestamp).toLocaleDateString()}</Text>
-                             </View>
-                             <View>
-                               {req.status === 'accepted' ? <Ionicons name="checkmark-circle" size={24} color={colors.success} /> :
-                                req.status === 'rejected' ? <Ionicons name="close-circle" size={24} color={colors.danger} /> :
-                                <Ionicons name="time" size={24} color={colors.primary} />}
-                             </View>
-                          </View>
-                        ))}
-                      </View>
-                    )}
-                  </View>
-                )}
-              </ScrollView>
-            </View>
-            </View>
         </KeyboardAvoidingView>
       </Modal>
 
@@ -2439,9 +2340,10 @@ const renderOfflineButton = () => (
                     </View>
                     <Pressable 
                       style={{ backgroundColor: colors.success, paddingVertical: 10, paddingHorizontal: 16, borderRadius: 10, alignItems: 'center', justifyContent: 'center' }} 
-                      onPress={() => { 
-                        setLiveGamesModalVisible(false); 
-                        navigation.navigate('MatchScreen', { mode: 'viewer', roomId: m.id }); 
+                      onPress={() => {
+                        if (blockMatchUntilAssessment()) return;
+                        setLiveGamesModalVisible(false);
+                        navigation.navigate('MatchScreen', { mode: 'viewer', roomId: m.id });
                       }}
                     >
                       <Text style={{ color: '#000', fontWeight: '800', fontSize: 14 }}>{t.watch || 'İzle'}</Text>
@@ -2547,54 +2449,36 @@ const styles = StyleSheet.create({
   
   topLeftAvatarContainer: { position: 'absolute', left: 32, top: 20, width: 118, height: 118, borderRadius: 59, zIndex: 10, overflow: 'visible', backgroundColor: 'transparent' },
   topLeftAvatar: { width: '100%', height: '100%', borderRadius: 59 },
-  welcomeBottomLeftAbsolute: { position: 'absolute', left: 16, top: 145, bottom: 0, width: 153, justifyContent: 'center', alignItems: 'center', zIndex: 1 },
-  welcomeRotated: { transform: [{ rotate: '-90deg' }], flexDirection: 'column', alignItems: 'center', width: 350 },
+  /** Yatay: avatarın hemen altından başlar; bottom ile tab bar üstünde kalır (center + bottom:0 kullanıcı adını aşağı iterdi). */
+  welcomeBottomLeftAbsolute: {
+    position: 'absolute',
+    left: 10,
+    top: 138,
+    width: 168,
+    justifyContent: 'flex-start',
+    alignItems: 'center',
+    zIndex: 1,
+  },
+  welcomeRotated: { transform: [{ rotate: '-90deg' }], flexDirection: 'column', alignItems: 'center', width: 220, maxWidth: 220 },
   welcomeText: { color: '#888', fontSize: 18, lineHeight: 24 }, 
-  username: { color: '#fff', fontSize: 26, fontWeight: 'bold', lineHeight: 32 }, 
+  username: { color: '#fff', fontSize: 22, fontWeight: 'bold', lineHeight: 28, maxWidth: 200 }, 
   headerLeftSpacer: { width: 153 },
 
   headerCenterCard: { flex: 1, minWidth: 0, backgroundColor: 'rgba(255,255,255,0.05)', padding: 16, borderRadius: 20, borderWidth: 1, borderColor: 'rgba(255,255,255,0.1)' },
   createRow: { flexDirection: 'row', alignItems: 'stretch', gap: 12 },
-  createVerticalButton: { backgroundColor: '#00d4ff', justifyContent: 'center', alignItems: 'center', paddingHorizontal: 12, paddingVertical: 16, borderRadius: 12, minWidth: 48 },
+  createVerticalButton: { justifyContent: 'center', alignItems: 'center', paddingHorizontal: 12, paddingVertical: 16, borderRadius: 12, minWidth: 48 },
   contentRow: { flexDirection: 'row', alignItems: 'flex-start', paddingHorizontal: 16, gap: 10 },
   contentSpacer: { width: 153 },
   contentSpacerRight: { width: 125 },
   contentCenter: { flex: 1, minWidth: 0, marginTop: 5, gap: 5, paddingBottom: 24 },
   
   headerButtons: { width: 125, flexDirection: 'column', gap: 10, alignItems: 'flex-end' },
-  logoutButton: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', paddingVertical: 10, paddingHorizontal: 14, backgroundColor: 'rgba(255,51,102,0.1)', borderRadius: 12, borderWidth: 1, borderColor: 'rgba(255,51,102,0.3)', width: 125 },
-  /** Dış kutu şeffaf: Android’de elevation dikdörtgen gölgeyi dışarı taşırmaz */
-  logoutFabOuter: {
-    position: 'absolute',
-    right: 20,
-    width: 56,
-    height: 56,
-    zIndex: 100,
-    justifyContent: 'center',
-    alignItems: 'center',
-    backgroundColor: 'transparent',
-  },
-  logoutFabInner: {
-    width: 56,
-    height: 56,
-    justifyContent: 'center',
-    alignItems: 'center',
-    backgroundColor: '#ff3366',
-    borderRadius: 28,
-    shadowColor: '#ff3366',
-    shadowOffset: { width: 0, height: 4 },
-    shadowOpacity: 0.4,
-    shadowRadius: 6,
-    elevation: 5,
-  },
-  logoutText: { display: 'none' }, 
-  socialButton: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', paddingVertical: 10, paddingHorizontal: 14, backgroundColor: 'rgba(0,212,255,0.1)', borderRadius: 12, borderWidth: 1, borderColor: 'rgba(0,212,255,0.3)', position: 'relative', width: 125 },
   badge: { position: 'absolute', top: -5, left: -5, backgroundColor: '#ff3366', width: 22, height: 22, borderRadius: 11, alignItems: 'center', justifyContent: 'center', zIndex: 10 },
   badgeText: { color: '#fff', fontSize: 11, fontWeight: 'bold' },
   card: { backgroundColor: 'rgba(255,255,255,0.05)', padding: 24, borderRadius: 20, borderWidth: 1, borderColor: 'rgba(255,255,255,0.1)' },
   cardDescRow: { flexDirection: 'row', alignItems: 'flex-start', marginBottom: 16 },
   cardDescSmall: { color: '#aaa', fontSize: 13, lineHeight: 19, flex: 1 },
-  primaryButton: { backgroundColor: '#00d4ff', paddingVertical: 8, borderRadius: 12, alignItems: 'center', marginTop: 8 },
+  primaryButton: { paddingVertical: 8, borderRadius: 12, alignItems: 'center', marginTop: 8 },
   primaryButtonText: { color: '#000', fontSize: 14, fontWeight: 'bold' },
   
   joinRow: { flexDirection: 'row', gap: 12, alignItems: 'center' },
@@ -2615,17 +2499,17 @@ const styles = StyleSheet.create({
   inputLabel: { color: '#aaa', fontSize: 12, marginBottom: 4, fontWeight: 'bold' },
   profileInput: { backgroundColor: 'rgba(255,255,255,0.05)', color: '#fff', padding: 12, borderRadius: 10, borderWidth: 1, borderColor: 'rgba(255,255,255,0.2)', marginBottom: 12, fontSize: 15 },
   choiceBtn: { flex: 1, paddingVertical: 10, alignItems: 'center', borderRadius: 8, borderWidth: 1, borderColor: 'rgba(255,255,255,0.2)', backgroundColor: 'rgba(255,255,255,0.05)' },
-  choiceBtnActive: { borderColor: '#00d4ff', backgroundColor: 'rgba(0,212,255,0.15)' },
+  choiceBtnActive: {},
   choiceBtnText: { color: '#888', fontWeight: 'bold', fontSize: 13 },
-  choiceBtnTextActive: { color: '#00d4ff' },
+  choiceBtnTextActive: {},
 
   tabRow: { flexDirection: 'row', borderBottomWidth: 1, borderBottomColor: 'rgba(255,255,255,0.1)', marginBottom: 15 },
   tabButton: { flex: 1, paddingVertical: 12, alignItems: 'center' },
-  tabButtonActive: { borderBottomWidth: 3, borderBottomColor: '#00d4ff' },
+  tabButtonActive: {},
   tabText: { color: '#888', fontWeight: '600', fontSize: 14 },
-  tabTextActive: { color: '#00d4ff', fontWeight: 'bold' },
+  tabTextActive: { fontWeight: 'bold' },
   searchInput: { flex: 1, backgroundColor: 'rgba(255,255,255,0.05)', color: '#fff', padding: 12, borderRadius: 10, borderWidth: 1, borderColor: 'rgba(255,255,255,0.2)' },
-  searchButton: { backgroundColor: '#00d4ff', width: 50, borderRadius: 10, alignItems: 'center', justifyContent: 'center' },
+  searchButton: { width: 50, borderRadius: 10, alignItems: 'center', justifyContent: 'center' },
   userListItem: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', backgroundColor: 'rgba(255,255,255,0.05)', padding: 16, borderRadius: 12, marginBottom: 10, borderWidth: 1, borderColor: 'rgba(255,255,255,0.05)' },
   addFriendButton: { backgroundColor: '#ccff00', paddingVertical: 8, paddingHorizontal: 16, borderRadius: 8 },
   emptyText: { color: '#666', textAlign: 'center', marginTop: 30, fontSize: 15 },
@@ -2650,15 +2534,24 @@ const styles = StyleSheet.create({
     minWidth: 0,
   },
   dashboardTabItemActiveDark: {
-    shadowColor: '#00d4ff',
-    shadowOffset: { width: 0, height: 0 },
-    shadowOpacity: 0.9,
-    shadowRadius: 10,
-    elevation: 8,
-    backgroundColor: 'rgba(0, 212, 255, 0.14)',
+    backgroundColor: 'rgba(0, 212, 255, 0.12)',
+    borderWidth: 1,
+    borderColor: 'rgba(0, 212, 255, 0.45)',
   },
   dashboardTabItemActiveLight: {
-    backgroundColor: 'rgba(0, 136, 170, 0.14)',
+    backgroundColor: 'rgba(5, 111, 138, 0.12)',
+    borderWidth: 1,
+    borderColor: 'rgba(5, 111, 138, 0.32)',
+  },
+  historySportBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    alignSelf: 'flex-start',
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: 8,
+    borderWidth: 1,
+    marginBottom: 2,
   },
   historyCard: { borderRadius: 12, padding: 16, marginBottom: 12 },
   historyCardResult: { fontSize: 14, fontWeight: '700' },

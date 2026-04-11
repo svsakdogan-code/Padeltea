@@ -222,8 +222,38 @@ exports.calculateMatchRanking = functions.firestore
     const matchData = snap.data();
     if (matchData.processed) return null;
 
-    const { blue1, blue2, red1, red2, winner, leftSets, rightSets, leftGames, rightGames } = matchData;
+    const { blue1, blue2, red1, red2, winner } = matchData;
     if (winner !== "blue" && winner !== "red") return null;
+
+    const sportMode = matchData.sportMode === "tennis" ? "tennis" : "padel";
+    const singles = matchData.matchType === "singles";
+    const statsPrefix = sportMode === "tennis" ? "tennisStats" : "padelStats";
+
+    const readTrueSkillForSport = (data) => {
+      if (!data) return [DEFAULT_MU, DEFAULT_SIGMA];
+      const nested = data[statsPrefix];
+      const nestedTs = nested && typeof nested === "object" ? nested.trueSkill : null;
+      if (nestedTs && Number.isFinite(Number(nestedTs.mu))) {
+        const mu = Number(nestedTs.mu);
+        const sigma = Number(nestedTs.sigma);
+        return [
+          mu,
+          Number.isFinite(sigma) ? sigma : DEFAULT_SIGMA,
+        ];
+      }
+      if (sportMode === "padel") {
+        const legacyTs = data.trueSkill;
+        if (legacyTs && Number.isFinite(Number(legacyTs.mu))) {
+          const mu = Number(legacyTs.mu);
+          const sigma = Number(legacyTs.sigma);
+          return [
+            mu,
+            Number.isFinite(sigma) ? sigma : DEFAULT_SIGMA,
+          ];
+        }
+      }
+      return [DEFAULT_MU, DEFAULT_SIGMA];
+    };
 
     const getUserData = async (username) => {
       if (!username) return { ref: null, skill: [GHOST_MU, GHOST_SIGMA], data: null };
@@ -232,188 +262,228 @@ exports.calculateMatchRanking = functions.firestore
 
       const docSnap = userSnap.docs[0];
       const data = docSnap.data();
-      const ts = data.trueSkill || { mu: DEFAULT_MU, sigma: DEFAULT_SIGMA };
-      const mu = Number(ts.mu);
-      const sigma = Number(ts.sigma);
+      const skill = readTrueSkillForSport(data);
       return {
         ref: docSnap.ref,
-        skill: [Number.isFinite(mu) ? mu : DEFAULT_MU, Number.isFinite(sigma) ? sigma : DEFAULT_SIGMA],
+        skill,
         data,
       };
     };
 
     try {
-      const [b1, b2, r1, r2] = await Promise.all([
-        getUserData(blue1),
-        getUserData(blue2),
-        getUserData(red1),
-        getUserData(red2),
-      ]);
-
       const blueRank = winner === "blue" ? 1 : 2;
       const redRank = winner === "red" ? 1 : 2;
 
-      const players = [
-        { ref: b1.ref, skill: b1.skill.slice(), rank: blueRank, data: b1.data },
-        { ref: b2.ref, skill: b2.skill.slice(), rank: blueRank, data: b2.data },
-        { ref: r1.ref, skill: r1.skill.slice(), rank: redRank, data: r1.data },
-        { ref: r2.ref, skill: r2.skill.slice(), rank: redRank, data: r2.data },
-      ];
+      let players;
+      if (singles) {
+        const [b1, r1] = await Promise.all([getUserData(blue1), getUserData(red1)]);
+        players = [
+          { ref: b1.ref, skill: b1.skill.slice(), rank: blueRank, data: b1.data, team: "blue" },
+          { ref: r1.ref, skill: r1.skill.slice(), rank: redRank, data: r1.data, team: "red" },
+        ];
+      } else {
+        const [b1, b2, r1, r2] = await Promise.all([
+          getUserData(blue1),
+          getUserData(blue2),
+          getUserData(red1),
+          getUserData(red2),
+        ]);
+        players = [
+          { ref: b1.ref, skill: b1.skill.slice(), rank: blueRank, data: b1.data, team: "blue" },
+          { ref: b2.ref, skill: b2.skill.slice(), rank: blueRank, data: b2.data, team: "blue" },
+          { ref: r1.ref, skill: r1.skill.slice(), rank: redRank, data: r1.data, team: "red" },
+          { ref: r2.ref, skill: r2.skill.slice(), rank: redRank, data: r2.data, team: "red" },
+        ];
+      }
 
-      // 1. Orijinal yetenek puanlarını (Mu) kenara kaydediyoruz
-      const originalMUs = players.map(p => p.skill[0]);
+      const originalMUs = players.map((p) => p.skill[0]);
 
-      // 2. Standart TrueSkill hesaplamasını yapıyoruz
       trueskill.AdjustPlayers(players);
 
-      // ==========================================
-      // 3. PADELTEA DİNAMİK ÇARPAN HESAPLAMASI
-      // ==========================================
       let multiplier = 1.0;
-      
-      const numLeftSets = Number(leftSets) || 0;
-      const numRightSets = Number(rightSets) || 0;
+
+      const numLeftSets = Number(matchData.leftSets) || 0;
+      const numRightSets = Number(matchData.rightSets) || 0;
       const totalSets = numLeftSets + numRightSets;
-      
-      const numLeftGames = Number(leftGames) || 0;
-      const numRightGames = Number(rightGames) || 0;
+
+      const numLeftGames = Number(matchData.leftGames) || 0;
+      const numRightGames = Number(matchData.rightGames) || 0;
       const totalGames = numLeftGames + numRightGames;
 
-      // Kural A: Maç Uzunluğu (Mini Maçlar yarı etki yaratır)
       if (totalSets <= 1) {
         multiplier *= 0.5;
       }
 
-      // Kural B: Set Farkı (2-0 net galibiyetler ödüllendirilir)
       if (totalSets > 1) {
         const setDiff = Math.abs(numLeftSets - numRightSets);
         if (setDiff >= 2) {
-          multiplier *= 1.2; // 2-0 gibi ezici üstünlük
+          multiplier *= 1.2;
         } else if (setDiff === 1) {
-          multiplier *= 0.9; // 2-1 gibi zorlu geçen mücadelelerde puan değişimi törpülenir
+          multiplier *= 0.9;
         }
       }
 
-      // Kural C: Oyun (Game) Dominasyonu
       if (totalGames > 0) {
         const winnerGames = winner === "blue" ? numLeftGames : numRightGames;
-        const dominanceRatio = winnerGames / totalGames; // Örn: 12/(12+2) = 0.85 (Müthiş dominasyon)
-        // 0.5 oran = başabaş (1.0 çarpanı verir)
-        // 1.0 oran = rakibe hiç oyun vermemek (bagel) (1.5 çarpanı verir)
-        const dominanceBonus = 0.5 + dominanceRatio; 
+        const dominanceRatio = winnerGames / totalGames;
+        const dominanceBonus = 0.5 + dominanceRatio;
         multiplier *= dominanceBonus;
       }
 
-      // Çarpanın saçmalamasını engellemek için sınır koyuyoruz (Max x2.5, Min x0.1)
       multiplier = Math.max(0.1, Math.min(multiplier, 2.5));
 
-      // ==========================================
-      // 4. SONUÇLARI VE OYUNLAŞTIRMA (GAMIFICATION) UYGULAMA
-      // ==========================================
       const batch = db.batch();
 
       const updateUser = async (p, index) => {
-        if (p.ref) {
-          const oldMu = originalMUs[index];
-          const calculatedNewMu = p.skill[0];
-          const rawDelta = calculatedNewMu - oldMu;
-          const finalMu = oldMu + (rawDelta * multiplier);
-          const finalSigma = p.skill[1];
+        if (!p.ref) return;
 
-          const newLevel = calculatePadelLevel(finalMu);
+        const oldMu = originalMUs[index];
+        const calculatedNewMu = p.skill[0];
+        const rawDelta = calculatedNewMu - oldMu;
+        const finalMu = oldMu + (rawDelta * multiplier);
+        const finalSigma = p.skill[1];
 
-          // OYUNLAŞTIRMA (GAMIFICATION) MOTORU
-          const isWinner = p.rank === 1;
-          const isBlueTeam = index === 0 || index === 1;
+        const newLevel = calculatePadelLevel(finalMu);
 
-          let earnedXp = 50;
-          if (isWinner) earnedXp += 100;
+        const isWinner = p.rank === 1;
+        const isBlueTeam = p.team === "blue";
 
-          const mySets = isBlueTeam ? numLeftSets : numRightSets;
-          const myGames = isBlueTeam ? numLeftGames : numRightGames;
+        let earnedXp = 50;
+        if (isWinner) earnedXp += 100;
 
-          earnedXp += mySets * 25;
-          earnedXp += myGames * 10;
+        const mySets = isBlueTeam ? numLeftSets : numRightSets;
+        const myGames = isBlueTeam ? numLeftGames : numRightGames;
 
-          const oldData = p.data || {};
-          const oldXp = oldData.xp || 0;
-          const newXp = oldXp + earnedXp;
-          const newPlayerLevel = Math.floor(newXp / 500) + 1;
+        earnedXp += mySets * 25;
+        earnedXp += myGames * 10;
 
-          const oldStats = oldData.stats || {};
-          const oldWinStreak = oldStats.currentWinStreak || 0;
-          const newWinStreak = isWinner ? oldWinStreak + 1 : 0;
-          const newHighestStreak = Math.max(oldStats.highestWinStreak || 0, newWinStreak);
-          const newTotalMatches = (oldStats.totalMatches || 0) + 1;
+        const oldData = p.data || {};
+        const prevNested =
+          oldData[statsPrefix] && typeof oldData[statsPrefix] === "object" ? oldData[statsPrefix] : {};
 
-          const matchDuration =
-            matchData.endTime && matchData.startTime
-              ? matchData.endTime - matchData.startTime
-              : 0;
-          const newTotalPlayTime = (oldStats.totalPlayTimeMs || 0) + matchDuration;
+        let oldXp = Number(prevNested.xp);
+        if (!Number.isFinite(oldXp)) {
+          oldXp = sportMode === "padel" ? Number(oldData.xp) || 0 : 0;
+        }
 
-          const achievements = Array.isArray(oldData.achievements) ? [...oldData.achievements] : [];
-          const unseenAchievements = Array.isArray(oldData.unseenAchievements) ? [...oldData.unseenAchievements] : [];
-          const newlyUnlocked = [];
-          const now = Date.now();
+        const newXp = oldXp + earnedXp;
+        const newPlayerLevel = Math.floor(newXp / 500) + 1;
 
-          const unlockIfNew = (id, tier, title) => {
-            if (achievements.find((a) => a.id === id && a.tier === tier)) return;
-            achievements.push({ id, tier, unlockedAt: now });
-            unseenAchievements.push({ id, tier });
-            newlyUnlocked.push({ id, tier, title });
-          };
+        let prevWins = Number(prevNested.wins);
+        if (!Number.isFinite(prevWins)) {
+          prevWins = sportMode === "padel" ? Number(oldData.wins) || 0 : 0;
+        }
+        let prevLosses = Number(prevNested.losses);
+        if (!Number.isFinite(prevLosses)) {
+          prevLosses = sportMode === "padel" ? Number(oldData.losses) || 0 : 0;
+        }
+        let prevSportMatches = Number(prevNested.matchesPlayed);
+        if (!Number.isFinite(prevSportMatches)) prevSportMatches = 0;
 
-          if (newTotalMatches >= 10) {
-            unlockIfNew("kortlarin_mudavimi", 1, "Kortların Müdavimi I");
-          }
-          if (newTotalMatches >= 50) {
-            unlockIfNew("kortlarin_mudavimi", 2, "Kortların Müdavimi II");
-          }
-          if (newTotalMatches >= 200) {
-            unlockIfNew("kortlarin_mudavimi", 3, "Kortların Müdavimi III");
-          }
+        const newWins = isWinner ? prevWins + 1 : prevWins;
+        const newLosses = isWinner ? prevLosses : prevLosses + 1;
+        const newSportMatches = prevSportMatches + 1;
+        const playedForRate = newWins + newLosses;
+        const newWinRate = playedForRate > 0 ? newWins / playedForRate : 0;
 
-          if (newWinStreak >= 3) {
-            unlockIfNew("yenilmez_armada", 1, "Yenilmez Armada I");
-          }
-          if (newWinStreak >= 5) {
-            unlockIfNew("yenilmez_armada", 2, "Yenilmez Armada II");
-          }
-          if (newWinStreak >= 10) {
-            unlockIfNew("yenilmez_armada", 3, "Yenilmez Armada III");
-          }
+        const oldStats = oldData.stats || {};
+        const oldWinStreak = oldStats.currentWinStreak || 0;
+        const newWinStreak = isWinner ? oldWinStreak + 1 : 0;
+        const newHighestStreak = Math.max(oldStats.highestWinStreak || 0, newWinStreak);
+        const newTotalMatches = (oldStats.totalMatches || 0) + 1;
 
-          if (newlyUnlocked.length > 0 && oldData.expoPushToken && Expo.isExpoPushToken(oldData.expoPushToken)) {
-            for (const u of newlyUnlocked) {
-              try {
-                await expo.sendPushNotificationsAsync([{
-                  to: oldData.expoPushToken,
-                  sound: "default",
-                  title: "🏆 Yeni Başarım Kazanıldı!",
-                  body: `Tebrikler! ${u.title} rozetinin kilidini açtın.`,
-                  channelId: "default",
-                  data: { route: "LobbyScreen", type: "achievement_unlocked", achievementId: u.id, tier: u.tier },
-                }]);
-              } catch (err) {
-                console.error("Başarım bildirimi gönderilirken hata:", err);
-              }
+        const matchDuration =
+          matchData.endTime && matchData.startTime
+            ? matchData.endTime - matchData.startTime
+            : 0;
+        const newTotalPlayTime = (oldStats.totalPlayTimeMs || 0) + matchDuration;
+
+        const achievements = Array.isArray(oldData.achievements) ? [...oldData.achievements] : [];
+        const unseenAchievements = Array.isArray(oldData.unseenAchievements) ? [...oldData.unseenAchievements] : [];
+        const newlyUnlocked = [];
+        const now = Date.now();
+
+        const unlockIfNew = (id, tier, title) => {
+          if (achievements.find((a) => a.id === id && a.tier === tier)) return;
+          achievements.push({ id, tier, unlockedAt: now });
+          unseenAchievements.push({ id, tier });
+          newlyUnlocked.push({ id, tier, title });
+        };
+
+        if (newTotalMatches >= 10) {
+          unlockIfNew("kortlarin_mudavimi", 1, "Kortların Müdavimi I");
+        }
+        if (newTotalMatches >= 50) {
+          unlockIfNew("kortlarin_mudavimi", 2, "Kortların Müdavimi II");
+        }
+        if (newTotalMatches >= 200) {
+          unlockIfNew("kortlarin_mudavimi", 3, "Kortların Müdavimi III");
+        }
+
+        if (newWinStreak >= 3) {
+          unlockIfNew("yenilmez_armada", 1, "Yenilmez Armada I");
+        }
+        if (newWinStreak >= 5) {
+          unlockIfNew("yenilmez_armada", 2, "Yenilmez Armada II");
+        }
+        if (newWinStreak >= 10) {
+          unlockIfNew("yenilmez_armada", 3, "Yenilmez Armada III");
+        }
+
+        if (newlyUnlocked.length > 0 && oldData.expoPushToken && Expo.isExpoPushToken(oldData.expoPushToken)) {
+          for (const u of newlyUnlocked) {
+            try {
+              await expo.sendPushNotificationsAsync([{
+                to: oldData.expoPushToken,
+                sound: "default",
+                title: "🏆 Yeni Başarım Kazanıldı!",
+                body: `Tebrikler! ${u.title} rozetinin kilidini açtın.`,
+                channelId: "default",
+                data: { route: "LobbyScreen", type: "achievement_unlocked", achievementId: u.id, tier: u.tier },
+              }]);
+            } catch (err) {
+              console.error("Başarım bildirimi gönderilirken hata:", err);
             }
           }
+        }
 
+        const nestedUpdates = {
+          [`${statsPrefix}.trueSkill.mu`]: finalMu,
+          [`${statsPrefix}.trueSkill.sigma`]: finalSigma,
+          [`${statsPrefix}.level`]: newLevel,
+          [`${statsPrefix}.xp`]: newXp,
+          [`${statsPrefix}.gamificationLevel`]: newPlayerLevel,
+          [`${statsPrefix}.matchesPlayed`]: newSportMatches,
+          [`${statsPrefix}.wins`]: newWins,
+          [`${statsPrefix}.losses`]: newLosses,
+          [`${statsPrefix}.winRate`]: newWinRate,
+        };
+
+        const rootUpdates = {
+          lastMatchTime: Date.now(),
+          "stats.totalMatches": newTotalMatches,
+          "stats.currentWinStreak": newWinStreak,
+          "stats.highestWinStreak": newHighestStreak,
+          "stats.totalPlayTimeMs": newTotalPlayTime,
+          achievements,
+          unseenAchievements,
+        };
+
+        if (sportMode === "padel") {
           batch.update(p.ref, {
+            ...nestedUpdates,
+            ...rootUpdates,
             "trueSkill.mu": finalMu,
             "trueSkill.sigma": finalSigma,
             padelLevel: newLevel,
-            lastMatchTime: Date.now(),
             xp: newXp,
             level: newPlayerLevel,
-            "stats.totalMatches": newTotalMatches,
-            "stats.currentWinStreak": newWinStreak,
-            "stats.highestWinStreak": newHighestStreak,
-            "stats.totalPlayTimeMs": newTotalPlayTime,
-            achievements,
-            unseenAchievements,
+          });
+        } else {
+          batch.update(p.ref, {
+            ...nestedUpdates,
+            ...rootUpdates,
+            tennisLevel: newLevel,
           });
         }
       };
@@ -425,7 +495,9 @@ exports.calculateMatchRanking = functions.firestore
       batch.update(snap.ref, { processed: true });
 
       await batch.commit();
-      console.log(`Match ${context.params.matchId} rankings updated successfully with multiplier: x${multiplier.toFixed(2)}`);
+      console.log(
+        `Match ${context.params.matchId} [${sportMode}${singles ? " singles" : " doubles"}] rankings updated, multiplier x${multiplier.toFixed(2)}`,
+      );
       return null;
     } catch (error) {
       console.error("Ranking hesaplama hatası:", error);

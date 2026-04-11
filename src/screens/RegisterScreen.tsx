@@ -18,7 +18,8 @@ import { doc, setDoc, collection, query, where, getDocs } from 'firebase/firesto
 import { auth, db } from '../services/firebase';
 import LanguageFlagPicker, { LanguageCode } from '../components/LanguageFlagPicker';
 // @ts-ignore
-import { useTheme, useThemeSetter, themeColors } from '../context/ThemeContext';
+import { useTheme, useThemeSetter } from '../context/ThemeContext';
+import { useAppThemeColors } from '../theme/useAppThemeColors';
 
 const i18n = {
   en: {
@@ -58,7 +59,7 @@ export default function RegisterScreen({ navigation }: RegisterScreenProps) {
   const t = i18n[language] || i18n.en;
   const theme = useTheme();
   const setTheme = useThemeSetter() as any;
-  const colors = themeColors[theme] || themeColors.dark;
+  const colors = useAppThemeColors();
 
   const handleRegister = async () => {
     if (!email || !password || !username) return Alert.alert(t.error, t.fillFields);
@@ -86,7 +87,25 @@ export default function RegisterScreen({ navigation }: RegisterScreenProps) {
         createdAt: new Date().toISOString(),
         totalMatches: 0,
         wins: 0,
-        losses: 0
+        losses: 0,
+        hasCompletedPadelAssessment: false,
+        hasCompletedTennisAssessment: false,
+        padelStats: {
+          xp: 0,
+          gamificationLevel: 1,
+          matchesPlayed: 0,
+          wins: 0,
+          losses: 0,
+          winRate: 0,
+        },
+        tennisStats: {
+          xp: 0,
+          gamificationLevel: 1,
+          matchesPlayed: 0,
+          wins: 0,
+          losses: 0,
+          winRate: 0,
+        },
       });
       // Başarılı olursa App.js bizi Ana Ekrana atacaktır.
     } catch (error: any) {
@@ -99,20 +118,36 @@ export default function RegisterScreen({ navigation }: RegisterScreenProps) {
   return (
     <KeyboardAvoidingView style={[styles.container, { backgroundColor: colors.bg }]} behavior={Platform.OS === 'ios' ? 'padding' : 'height'}>
       <View style={[styles.langRow, { flexDirection: 'row', gap: 10, alignItems: 'center' }]}>
-        <Pressable onPress={() => setTheme(theme === 'dark' ? 'light' : 'dark')} style={[styles.themeToggle, { borderColor: colors.border }]}>
-          <Text style={{ fontSize: 20 }}>{theme === 'dark' ? '☀️' : '🌙'}</Text>
+        <Pressable
+          onPress={() => setTheme(theme === 'dark' ? 'light' : 'dark')}
+          style={[
+            styles.themeToggle,
+            { backgroundColor: theme === 'dark' ? 'rgba(0,0,0,0.38)' : 'rgba(255,255,255,0.75)' },
+          ]}
+        >
+          <Text style={{ fontSize: 19 }}>{theme === 'dark' ? '☀️' : '🌙'}</Text>
         </Pressable>
         <LanguageFlagPicker
           value={language}
           currentLang={language}
-          onSelect={(lang) => { setLanguage(lang); AsyncStorage.setItem('@padel_language', lang); }}
+          onSelect={(lang) => {
+            setLanguage(lang);
+            AsyncStorage.setItem('@padel_language', lang);
+          }}
           compact
+          style={{
+            borderWidth: 0,
+            backgroundColor: theme === 'dark' ? 'rgba(0,0,0,0.38)' : 'rgba(255,255,255,0.75)',
+          }}
         />
       </View>
 
       <ScrollView contentContainerStyle={styles.scrollContent} showsVerticalScrollIndicator={false} keyboardShouldPersistTaps="handled">
         <View style={styles.formContainer}>
-          <Text style={[styles.title, { color: colors.text }]}>{t.title}<Text style={styles.titleHighlight}>TEA</Text></Text>
+          <Text style={[styles.title, { color: colors.text }]}>
+            {t.title}
+            <Text style={{ color: colors.primary }}>TEA</Text>
+          </Text>
           <Text style={[styles.subtitle, { color: colors.textMuted }]}>{t.subtitle}</Text>
 
           <TextInput
@@ -141,12 +176,23 @@ export default function RegisterScreen({ navigation }: RegisterScreenProps) {
             onChangeText={setPassword}
           />
 
-          <Pressable style={({pressed}) => [styles.button, { backgroundColor: colors.primary }, pressed && styles.buttonPressed]} onPress={handleRegister} disabled={loading}>
-            {loading ? <ActivityIndicator color={theme === 'dark' ? '#000' : '#fff'} /> : <Text style={styles.buttonText}>{t.register}</Text>}
+          <Pressable
+            style={({ pressed }) => [styles.button, { backgroundColor: colors.primary }, pressed && styles.buttonPressed]}
+            onPress={handleRegister}
+            disabled={loading}
+          >
+            {loading ? (
+              <ActivityIndicator color={theme === 'dark' ? '#000' : '#fff'} />
+            ) : (
+              <Text style={[styles.buttonText, { color: theme === 'dark' ? '#000' : '#fff' }]}>{t.register}</Text>
+            )}
           </Pressable>
 
           <Pressable onPress={() => navigation.goBack()} style={{ marginTop: 20 }}>
-            <Text style={[styles.linkText, { color: colors.textMuted }]}>{t.haveAccount} <Text style={[styles.linkHighlight, { color: colors.primary }]}>{t.login}</Text></Text>
+            <Text style={[styles.linkText, { color: colors.textMuted }]}>
+              {t.haveAccount}{' '}
+              <Text style={[styles.linkHighlight, { color: colors.primary }]}>{t.login}</Text>
+            </Text>
           </Pressable>
         </View>
       </ScrollView>
@@ -158,15 +204,23 @@ const styles = StyleSheet.create({
   container: { flex: 1 },
   scrollContent: { flexGrow: 1, justifyContent: 'center', alignItems: 'center', paddingVertical: 40, paddingHorizontal: 20 },
   langRow: { position: 'absolute', top: 20, right: 20, zIndex: 100 },
-  themeToggle: { paddingVertical: 6, paddingHorizontal: 10, borderRadius: 8, borderWidth: 2 },
+  themeToggle: {
+    paddingVertical: 8,
+    paddingHorizontal: 10,
+    borderRadius: 12,
+    borderWidth: 0,
+    minWidth: 44,
+    minHeight: 44,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
   formContainer: { width: '100%', maxWidth: 400, alignItems: 'center' },
-  title: { fontSize: 42, fontWeight: '900', marginBottom: 5 },
-  titleHighlight: { color: '#00d4ff' }, // Buradaki renk primary ile eziliyor ama yedek olarak kalsın
-  subtitle: { fontSize: 16, marginBottom: 40 },
-  input: { width: '100%', borderWidth: 1, padding: 14, borderRadius: 12, marginBottom: 16, fontSize: 15 },
-  button: { width: '100%', padding: 16, borderRadius: 12, alignItems: 'center', marginTop: 10 },
+  title: { fontSize: 36, fontWeight: '900', marginBottom: 5 },
+  subtitle: { fontSize: 14, marginBottom: 36 },
+  input: { width: '100%', borderWidth: 1, padding: 12, borderRadius: 12, marginBottom: 14, fontSize: 14 },
+  button: { width: '100%', padding: 14, borderRadius: 12, alignItems: 'center', marginTop: 10 },
   buttonPressed: { opacity: 0.8 },
-  buttonText: { color: '#000', fontSize: 16, fontWeight: '800', letterSpacing: 1 },
-  linkText: { fontSize: 14 },
+  buttonText: { fontSize: 15, fontWeight: '800', letterSpacing: 1 },
+  linkText: { fontSize: 13 },
   linkHighlight: { fontWeight: 'bold' }
 });
